@@ -1,5 +1,5 @@
 import { BootIntro } from "@/components/BootIntro";
-import { applyStoredLook, THEME_BOOT } from "@/lib/theme";
+import { applyStoredLook } from "@/lib/theme";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   Outlet,
@@ -21,7 +21,10 @@ function NotFoundComponent() {
       <div className="max-w-md text-center">
         <h1 className="text-7xl font-bold text-foreground">404</h1>
         <h2 className="mt-4 text-xl font-semibold">Page not found</h2>
-        <a href="/" className="mt-6 inline-flex rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90">
+        <a
+          href="/"
+          className="mt-6 inline-flex rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+        >
           Go home
         </a>
       </div>
@@ -43,10 +46,20 @@ function ErrorComponent({ error, reset }: { error: Error; reset: () => void }) {
         <p className="mt-2 text-sm text-muted-foreground">{error.message}</p>
         <div className="mt-6 flex justify-center gap-2">
           <button
-            onClick={() => { router.invalidate(); reset(); }}
+            onClick={() => {
+              router.invalidate();
+              reset();
+            }}
             className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90"
-          >Try again</button>
-          <a href="/" className="rounded-md border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent">Go home</a>
+          >
+            Try again
+          </button>
+          <a
+            href="/"
+            className="rounded-md border border-input bg-background px-4 py-2 text-sm font-medium hover:bg-accent"
+          >
+            Go home
+          </a>
         </div>
       </div>
     </div>
@@ -59,13 +72,33 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
       { title: "Production Scorecard" },
-      { name: "description", content: "Enterprise plant performance dashboard — daily entries, MTD analytics, downtime pareto." },
+      {
+        name: "description",
+        content:
+          "Enterprise plant performance dashboard — daily entries, MTD analytics, downtime pareto.",
+      },
       { property: "og:title", content: "Production Scorecard" },
       { name: "twitter:title", content: "Production Scorecard" },
-      { property: "og:description", content: "Enterprise plant performance dashboard — daily entries, MTD analytics, downtime pareto." },
-      { name: "twitter:description", content: "Enterprise plant performance dashboard — daily entries, MTD analytics, downtime pareto." },
-      { property: "og:image", content: "https://pub-bb2e103a32db4e198524a2e9ed8f35b4.r2.dev/0c59f58b-64f7-4d40-9235-19d2b7f17ca6/id-preview-49e09aba--96944161-c897-479b-a976-2c27235d661f.lovable.app-1782841761659.png" },
-      { name: "twitter:image", content: "https://pub-bb2e103a32db4e198524a2e9ed8f35b4.r2.dev/0c59f58b-64f7-4d40-9235-19d2b7f17ca6/id-preview-49e09aba--96944161-c897-479b-a976-2c27235d661f.lovable.app-1782841761659.png" },
+      {
+        property: "og:description",
+        content:
+          "Enterprise plant performance dashboard — daily entries, MTD analytics, downtime pareto.",
+      },
+      {
+        name: "twitter:description",
+        content:
+          "Enterprise plant performance dashboard — daily entries, MTD analytics, downtime pareto.",
+      },
+      {
+        property: "og:image",
+        content:
+          "https://pub-bb2e103a32db4e198524a2e9ed8f35b4.r2.dev/0c59f58b-64f7-4d40-9235-19d2b7f17ca6/id-preview-49e09aba--96944161-c897-479b-a976-2c27235d661f.lovable.app-1782841761659.png",
+      },
+      {
+        name: "twitter:image",
+        content:
+          "https://pub-bb2e103a32db4e198524a2e9ed8f35b4.r2.dev/0c59f58b-64f7-4d40-9235-19d2b7f17ca6/id-preview-49e09aba--96944161-c897-479b-a976-2c27235d661f.lovable.app-1782841761659.png",
+      },
       { name: "twitter:card", content: "summary_large_image" },
       { property: "og:type", content: "website" },
       // Installable web app: on iPhone, web push only works once the site is
@@ -77,11 +110,21 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { name: "apple-mobile-web-app-status-bar-style", content: "default" },
     ],
     links: [
-      { rel: "preconnect", href: "https://fonts.googleapis.com" },
-      { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
+      // Fira Sans / Fira Code come from this site (@font-face in styles.css):
+      // the CSP only allows 'self'. Preload the two weights every page uses.
       {
-        rel: "stylesheet",
-        href: "https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Fira+Sans:wght@400;500;600;700;800&display=swap",
+        rel: "preload",
+        href: "/fonts/fira-sans-latin-400-normal.woff2",
+        as: "font",
+        type: "font/woff2",
+        crossOrigin: "anonymous",
+      },
+      {
+        rel: "preload",
+        href: "/fonts/fira-sans-latin-600-normal.woff2",
+        as: "font",
+        type: "font/woff2",
+        crossOrigin: "anonymous",
       },
       { rel: "stylesheet", href: appCss },
       { rel: "icon", href: "/favicon.ico", sizes: "any" },
@@ -106,10 +149,14 @@ function RootShell({ children }: { children: ReactNode }) {
     <html lang="en" suppressHydrationWarning>
       <head>
         <HeadContent />
-        {/* Night or Day before the first paint (src/lib/theme.ts). */}
-        <script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} />
+        {/* Night or Day before the first paint (public/theme-boot.js). A file,
+            not an inline script: the CSP allows scripts from 'self' only. */}
+        <script src="/theme-boot.js" />
       </head>
-      <body>{children}<Scripts /></body>
+      <body>
+        {children}
+        <Scripts />
+      </body>
     </html>
   );
 }
