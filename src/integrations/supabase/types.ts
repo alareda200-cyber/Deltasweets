@@ -567,6 +567,54 @@ export type Database = {
         }
         Relationships: []
       }
+      fault_actions: {
+        Row: {
+          action: string
+          created_at: string
+          created_by: string | null
+          done_on: string | null
+          due_on: string | null
+          fault_key: string
+          fault_title: string
+          id: string
+          kind: string
+          line_id: string
+          note: string | null
+          owner: string | null
+          updated_at: string
+        }
+        Insert: {
+          action: string
+          created_at?: string
+          created_by?: string | null
+          done_on?: string | null
+          due_on?: string | null
+          fault_key: string
+          fault_title: string
+          id?: string
+          kind?: string
+          line_id: string
+          note?: string | null
+          owner?: string | null
+          updated_at?: string
+        }
+        Update: {
+          action?: string
+          created_at?: string
+          created_by?: string | null
+          done_on?: string | null
+          due_on?: string | null
+          fault_key?: string
+          fault_title?: string
+          id?: string
+          kind?: string
+          line_id?: string
+          note?: string | null
+          owner?: string | null
+          updated_at?: string
+        }
+        Relationships: []
+      }
       entry_machines: {
         Row: {
           bag_g: number | null

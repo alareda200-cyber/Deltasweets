@@ -2,6 +2,7 @@ import { queryOptions } from "@tanstack/react-query";
 import type { PostgrestError } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 import { iso } from "@/lib/date-utils";
+import type { FaultAction } from "@/lib/fault-actions";
 
 // PostgREST caps every un-ranged request at the project's db-max-rows and
 // returns the truncated page with no error. Any query over a table that
@@ -1508,3 +1509,19 @@ export const productionTargetsQuery = () =>
       return targetsFromRow(data as unknown as Record<string, unknown>);
     },
   });
+
+// Maintenance › Fix & verify: every action of the company in view (RLS scopes
+// it by line). Small table — one row per action someone took.
+export const faultActionsQuery = queryOptions({
+  queryKey: ["fault-actions"],
+  queryFn: async (): Promise<FaultAction[]> => {
+    const data = await selectAllRows(() =>
+      supabase
+        .from("fault_actions")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .order("id"),
+    );
+    return data as unknown as FaultAction[];
+  },
+});

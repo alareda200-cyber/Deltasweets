@@ -61,6 +61,8 @@ import { RankedLosses } from "@/components/maintenance/RankedLosses";
 import { GroupedEventLog } from "@/components/maintenance/GroupedEventLog";
 import { GettingWorseCard } from "@/components/maintenance/GettingWorseCard";
 import { FaultCostCard } from "@/components/maintenance/FaultCostCard";
+import { FixVerifyCard } from "@/components/maintenance/FixVerifyCard";
+import { FV_NEED_DAYS, addDays as fvAddDays, fixVerify, fixVerifyFrom } from "@/lib/fault-actions";
 import { faultCost } from "@/lib/fault-cost";
 import { faultTrend, faultTrendWindow } from "@/lib/fault-trend";
 import { iso } from "@/lib/date-utils";
@@ -135,6 +137,7 @@ import {
   allLinesEntriesQuery,
   collapseStoppageEvents,
   techniciansQuery,
+  faultActionsQuery,
   appSettingsQuery,
   rootCausesQuery,
   type MaintenanceEvent,
@@ -1260,6 +1263,79 @@ function MaintenancePage() {
     return out;
   }, [costRange]);
 
+  // "Fix & verify": repeat faults with no action, and whether each action
+  // worked (src/lib/fault-actions.ts). Its own window like Getting worse:
+  // the last 12 weeks (or further back for an old action), line filter only.
+  const canActions = can(role, "maintenance.actions");
+  const { data: fvTechs = [] } = useQuery(techniciansQuery);
+  const fvActionsQ = useQuery(faultActionsQuery);
+  // If actions can't be read (e.g. the table isn't there yet), the repeat
+  // faults still show; adding actions is turned off with a note.
+  const fvActions = useMemo(
+    () => fvActionsQ.data ?? (fvActionsQ.isError ? [] : undefined),
+    [fvActionsQ.data, fvActionsQ.isError],
+  );
+  const fvTo = fvAddDays(today, -1);
+  const fvFrom = useMemo(() => fixVerifyFrom(today, fvActions ?? []), [today, fvActions]);
+  const fvEventsQ = useQuery({
+    ...maintenanceEventsQuery(lineId || null, null, null, fvFrom, fvTo),
+    enabled: !!fvActions,
+  });
+  const fvEntriesQ = useQuery({
+    ...allLinesEntriesQuery(fvFrom, fvTo),
+    enabled: !!fvActions,
+  });
+  const fixVerifyResult = useMemo(() => {
+    if (!fvActions || !fvEventsQ.data || !fvEntriesQ.data) return null;
+    const collapsed = collapseStoppageEvents(fvEventsQ.data, stoppages);
+    // ≈ kg and plan pace: Fault cost's rule over the same 28 days.
+    const needFrom = fvAddDays(fvTo, -(FV_NEED_DAYS - 1));
+    const entries28 = (withPackingOnlyDays(fvEntriesQ.data) ?? []).filter(
+      (e) => e.entry_date >= needFrom && (!lineId || e.line_id === lineId),
+    );
+    const cost28 = faultCost({
+      stops: collapsed
+        .filter((e) => iso(new Date(e.started_at)) >= needFrom)
+        .map((e) => ({
+          lineId: e.line_id,
+          day: iso(new Date(e.started_at)),
+          minutes: eventDowntimeMinutes(e, closedDays),
+          title: e.title,
+          isFault: e.type !== "preventive",
+        })),
+      entries: entries28,
+      lines,
+    });
+    return fixVerify({
+      events: collapsed,
+      entries: fvEntriesQ.data,
+      actions: fvActions,
+      closed: closedDays,
+      lineNames: new Map(lines.map((l) => [l.id, l.name])),
+      pace: new Map(cost28.lines.map((l) => [l.lineId, l.pace])),
+      kgByKey: new Map(cost28.rows.map((r) => [r.key, r.kg])),
+      today,
+      lineId: lineId || null,
+    });
+  }, [
+    fvActions,
+    fvEventsQ.data,
+    fvEntriesQ.data,
+    stoppages,
+    closedDays,
+    lines,
+    lineId,
+    today,
+    fvTo,
+  ]);
+  const fvLoading = !fvActions || fvEventsQ.isPending || fvEntriesQ.isPending;
+  const fvError = fvEventsQ.isError || fvEntriesQ.isError;
+  const fvTechNames = useMemo(() => fvTechs.map((t) => t.name).filter(Boolean), [fvTechs]);
+  const fvEmptyNote =
+    fvEventsQ.data && fvEventsQ.data.length === 0
+      ? `No faults logged${lineId ? " on this line" : ""} in the last 12 weeks.`
+      : null;
+
   const openTrendEvent = (e: MaintenanceEvent) =>
     setSelectedEvent(trendEvents?.find((x) => x.id === e.id) ?? e);
 
@@ -1600,6 +1676,7 @@ function MaintenancePage() {
         reliabilityByLine,
         stoppagesSummary,
         trend,
+        fixVerify: fixVerifyResult,
         onProgress: (msg) => setReportProgress(msg),
       });
       toast.success("Maintenance report exported");
@@ -1739,6 +1816,17 @@ function MaintenancePage() {
           lineLabel={lineName}
           onSelectEvent={openTrendEvent}
         />
+        <FixVerifyCard
+          layout="phone"
+          result={fixVerifyResult}
+          isLoading={fvLoading}
+          error={fvError}
+          lineLabel={lineName}
+          canWrite={canActions && !fvActionsQ.isError}
+          actionsError={fvActionsQ.isError}
+          technicianNames={fvTechNames}
+          emptyNote={fvEmptyNote}
+        />
         <FaultCostCard
           layout="phone"
           data={cost}
@@ -1853,6 +1941,17 @@ function MaintenancePage() {
                 isLoading={trendLoading}
                 lineLabel={lineName}
                 onSelectEvent={openTrendEvent}
+              />
+              <FixVerifyCard
+                layout="desktop"
+                result={fixVerifyResult}
+                isLoading={fvLoading}
+                error={fvError}
+                lineLabel={lineName}
+                canWrite={canActions && !fvActionsQ.isError}
+                actionsError={fvActionsQ.isError}
+                technicianNames={fvTechNames}
+                emptyNote={fvEmptyNote}
               />
               <FaultCostCard
                 layout="desktop"

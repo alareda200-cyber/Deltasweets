@@ -19,6 +19,7 @@ export type Permission =
   | "maintenance.view"
   | "maintenance.edit"
   | "maintenance.delete"
+  | "maintenance.actions" // Fix & verify: add / edit / mark done actions on repeat faults
   | "replay.approve"; // answer Replay requests (Settings › Replay approval)
 
 // Roles (Ala, 19 Oct 2026):
@@ -26,6 +27,7 @@ export type Permission =
 //     were behind dashboard.view; they keep them through plan.view/recap.view).
 //   maintenance — the Maintenance page only, read-only (no faults, no
 //     downtime on the entry). The database refuses their writes too.
+//     Exception (26 Nov 2026): Fix & verify actions (fault_actions).
 //   viewer — Dashboard and Plan adherence only.
 //   super_viewer — Dashboard, Plan adherence and Maintenance, read-only.
 // prettier-ignore
@@ -36,7 +38,7 @@ const MATRIX: Record<Role, Permission[]> = {
     "entry.editProduction", "entry.editDowntime", "entry.editAreaOwners", "entry.editNotes",
     "dashboard.view", "dashboard.viewMaintenanceCard", "dashboard.exportPdf",
     "plan.view", "recap.view",
-    "maintenance.view", "maintenance.edit", "maintenance.delete",
+    "maintenance.view", "maintenance.edit", "maintenance.delete", "maintenance.actions",
     "replay.approve",
   ],
   production: [
@@ -44,10 +46,11 @@ const MATRIX: Record<Role, Permission[]> = {
     "entry.editProduction", "entry.editDowntime", "entry.editAreaOwners", "entry.editNotes",
     "dashboard.view", "dashboard.viewMaintenanceCard", "dashboard.exportPdf",
     "plan.view", "recap.view",
-    "maintenance.view", "maintenance.edit",
+    "maintenance.view", "maintenance.edit", "maintenance.actions",
   ],
+  // Fix & verify actions too (Ala, 26 Nov 2026); still no faults.
   maintenance: [
-    "maintenance.view",
+    "maintenance.view", "maintenance.actions",
   ],
   quality: [
     "entry.view", "entry.history",

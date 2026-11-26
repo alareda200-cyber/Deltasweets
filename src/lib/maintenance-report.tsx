@@ -11,12 +11,14 @@ import {
   rowMeasure,
   rowRatio,
   sortTrend,
+  trendDayLabel,
   trendNum,
   trendRangeLabel,
   trendSummary,
   trendTimes,
   type FaultTrendResult,
 } from "@/lib/fault-trend";
+import { FV_RULES, kindLabel, stateLine, type FixVerifyResult } from "@/lib/fault-actions";
 
 const LOGO_MAX_HEIGHT = 50; // pt — = the 3-line text block beside it
 const PAGE_MARGIN = 24; // pt
@@ -169,6 +171,9 @@ export interface MaintenanceReportOptions {
   // its own window (last 7 days vs the 28 before, ending yesterday), line
   // filter only. Optional so an export never fails for want of it.
   trend?: FaultTrendResult | null;
+  // "Fix & verify" — repeat faults with no action and every action's verdict,
+  // the same as the card on the page (own window, line filter only).
+  fixVerify?: FixVerifyResult | null;
   onProgress?: (message: string) => void;
 }
 
@@ -672,6 +677,172 @@ function TrendSection({ trend }: { trend: FaultTrendResult }) {
   );
 }
 
+// "Fix & verify" right after Getting worse: repeat faults nobody has acted on,
+// then every action with its before/after and verdict.
+function FixVerifySection({ fv }: { fv: FixVerifyResult }) {
+  const cell: CSSProperties = {
+    padding: "6px 8px",
+    borderBottom: "1px solid #e2e8f0",
+    fontSize: 11,
+    verticalAlign: "top",
+  };
+  const head: CSSProperties = {
+    ...cell,
+    fontWeight: 700,
+    color: "#64748b",
+    textAlign: "left",
+    background: "#f8fafc",
+  };
+  const needs = fv.needs.slice(0, 10);
+  const tone = (s: string) =>
+    s === "working"
+      ? "#15803d"
+      : s === "not_working" || s === "late"
+        ? "#b91c1c"
+        : s === "checking"
+          ? "#1d4ed8"
+          : "#b45309";
+  const kgText = (kg: number | null) =>
+    kg === null || kg <= 0
+      ? "—"
+      : kg >= 1000
+        ? `${(kg / 1000).toFixed(1)} t`
+        : `${Math.round(kg)} kg`;
+  return (
+    <div
+      data-pdf-section="fix-verify"
+      style={{
+        margin: "0 20px 16px",
+        padding: 20,
+        border: "1px solid #e2e8f0",
+        borderRadius: 12,
+        background: "#ffffff",
+      }}
+    >
+      <p style={{ margin: "0 0 2px", fontSize: 15, fontWeight: 800 }}>Fix &amp; verify</p>
+      <p style={{ margin: "0 0 10px", fontSize: 11, color: "#64748b" }}>
+        {trendRangeLabel(fv.from, fv.to)} · own window, not the report dates · preventive left out
+      </p>
+      <p
+        style={{
+          margin: "0 0 12px",
+          fontSize: 12,
+          padding: "8px 10px",
+          borderRadius: 8,
+          background: "#f1f5f9",
+        }}
+      >
+        <b>{fv.counts.needs}</b> repeat fault{fv.counts.needs === 1 ? "" : "s"} with no action (
+        {trendNum(fv.counts.needMinutes)} min) ·{" "}
+        <b>{fv.counts.open + fv.counts.late + fv.counts.checking}</b> open or checking
+        {fv.counts.late ? ` (${fv.counts.late} late)` : ""} · <b>{fv.counts.working}</b> working ·{" "}
+        <b>{fv.counts.notWorking}</b> not working
+      </p>
+      {needs.length > 0 && (
+        <>
+          <p style={{ margin: "0 0 6px", fontSize: 12, fontWeight: 700 }}>Needs an action</p>
+          <table style={{ width: "100%", borderCollapse: "collapse", marginBottom: 12 }}>
+            <thead>
+              <tr>
+                <th style={head}>Fault</th>
+                <th style={head}>Line</th>
+                <th style={{ ...head, textAlign: "right" }}>Stops</th>
+                <th style={{ ...head, textAlign: "right" }}>Minutes</th>
+                <th style={{ ...head, textAlign: "right" }}>≈ kg</th>
+                <th style={{ ...head, textAlign: "right" }}>Days of 28</th>
+                <th style={{ ...head, textAlign: "right" }}>Shift A · B · C</th>
+              </tr>
+            </thead>
+            <tbody>
+              {needs.map((r) => (
+                <tr key={r.key}>
+                  <td style={{ ...cell, fontWeight: 700 }}>
+                    {r.title}
+                    {r.tried && (
+                      <div style={{ fontWeight: 400, fontSize: 10, color: "#b91c1c" }}>
+                        Tried {trendDayLabel(r.tried.action.done_on!)}: {r.tried.action.action}
+                      </div>
+                    )}
+                  </td>
+                  <td style={cell}>{r.lineName}</td>
+                  <td style={{ ...cell, textAlign: "right" }}>{r.stops}</td>
+                  <td style={{ ...cell, textAlign: "right" }}>{trendNum(r.minutes)}</td>
+                  <td style={{ ...cell, textAlign: "right" }}>{kgText(r.kg)}</td>
+                  <td style={{ ...cell, textAlign: "right" }}>{r.days}</td>
+                  <td style={{ ...cell, textAlign: "right" }}>{r.shifts.join(" · ")}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+      {fv.actions.length > 0 && (
+        <>
+          <p style={{ margin: "0 0 6px", fontSize: 12, fontWeight: 700 }}>Actions</p>
+          <table style={{ width: "100%", borderCollapse: "collapse" }}>
+            <thead>
+              <tr>
+                <th style={head}>Fault</th>
+                <th style={head}>Action</th>
+                <th style={head}>Owner</th>
+                <th style={{ ...head, textAlign: "right" }}>Min a day before → after</th>
+                <th style={{ ...head, textAlign: "right" }}>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {fv.actions.map((r) => (
+                <tr key={r.action.id}>
+                  <td style={{ ...cell, fontWeight: 700 }}>
+                    {r.action.fault_title}
+                    <div style={{ fontWeight: 400, fontSize: 10, color: "#64748b" }}>
+                      {r.lineName}
+                    </div>
+                  </td>
+                  <td style={cell}>
+                    {r.action.action}
+                    <div style={{ fontSize: 10, color: "#64748b" }}>
+                      {kindLabel(r.action.kind)}
+                      {r.action.done_on
+                        ? ` · done ${trendDayLabel(r.action.done_on)}`
+                        : r.action.due_on
+                          ? ` · due ${trendDayLabel(r.action.due_on)}`
+                          : ""}
+                    </div>
+                  </td>
+                  <td style={cell}>{r.action.owner ?? "—"}</td>
+                  <td style={{ ...cell, textAlign: "right" }}>
+                    {r.before
+                      ? `${trendNum(r.before.minutesPerDay)} → ${r.after ? trendNum(r.after.minutesPerDay) : "—"}`
+                      : "—"}
+                  </td>
+                  <td
+                    style={{
+                      ...cell,
+                      textAlign: "right",
+                      fontWeight: 700,
+                      color: tone(r.state),
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {stateLine(r, trendDayLabel)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+      <div style={{ margin: "10px 0 0", fontSize: 10, color: "#64748b" }}>
+        {FV_RULES.map((t) => (
+          <p key={t} style={{ margin: "0 0 2px" }}>
+            {t}
+          </p>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function ReportLayout({
   events,
   collapsedEvents,
@@ -701,9 +872,11 @@ function ReportLayout({
   reliabilityByLine,
   stoppagesSummary,
   trend,
+  fixVerify,
 }: Pick<
   MaintenanceReportOptions,
   | "trend"
+  | "fixVerify"
   | "events"
   | "collapsedEvents"
   | "metrics"
@@ -846,6 +1019,7 @@ function ReportLayout({
       </div>
 
       {trend && <TrendSection trend={trend} />}
+      {fixVerify && <FixVerifySection fv={fixVerify} />}
 
       {/* The events table is drawn straight onto canvases at export time
           (see layoutEventsTable) — this placeholder only marks where it
@@ -1138,6 +1312,7 @@ export async function exportMaintenanceReportToPdf({
   reliabilityByLine,
   stoppagesSummary,
   trend,
+  fixVerify,
   onProgress,
 }: MaintenanceReportOptions): Promise<void> {
   onProgress?.("Preparing report…");
@@ -1186,6 +1361,7 @@ export async function exportMaintenanceReportToPdf({
           reliabilityByLine={reliabilityByLine}
           stoppagesSummary={stoppagesSummary}
           trend={trend}
+          fixVerify={fixVerify}
         />,
       );
       // Two frames: one for React's commit to paint, one to let layout
