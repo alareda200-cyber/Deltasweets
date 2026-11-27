@@ -1,14 +1,14 @@
 // The app's two looks (Control Room design, approved 10 Nov 2026): Night (the
-// default, the `.dark` class) and Day. The choice is kept on this device. An
-// inline script in the document head (src/routes/__root.tsx, THEME_BOOT) sets
-// the class before the first paint, so a page never flashes the other look.
+// default, the `.dark` class) and Day. The choice is kept on this device.
+// public/theme-boot.js (loaded in the document head) sets the class before the
+// first paint, and applyStoredLook sets it again after React renders <html>,
+// so a page never flashes the other look. Keep THEME_KEY and the bar colours
+// in step with that file.
 import { useEffect, useState } from "react";
 
 export type Look = "night" | "day";
 export const THEME_KEY = "ds-theme";
 const BAR = { night: "#070b17", day: "#eef2fc" } as const;
-
-export const THEME_BOOT = `(function(){try{var d=localStorage.getItem("${THEME_KEY}")!=="day";var e=document.documentElement;e.classList.toggle("dark",d);var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute("content",d?"${BAR.night}":"${BAR.day}")}catch(_){document.documentElement.classList.add("dark")}})();`;
 
 /** The saved look; Night when nothing is saved. */
 export function storedLook(): Look {
