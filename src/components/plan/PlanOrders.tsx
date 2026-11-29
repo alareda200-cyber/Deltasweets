@@ -7,7 +7,8 @@ import { cn } from "@/lib/utils";
 import type { OrderGroup } from "@/lib/orders";
 import type { Adherence } from "@/lib/plan-adherence";
 import type { PackedSku, Sku } from "@/lib/packing";
-import { num, pctFmt, shortDay, tons } from "@/components/plan/format";
+import { num, pctFmt, shortDay } from "@/components/plan/format";
+import { useMeasure } from "@/components/plan/measure";
 
 function Ring({ pct, tone }: { pct: number; tone: "late" | "open" | "done" }) {
   const r = 15;
@@ -47,6 +48,7 @@ function Ring({ pct, tone }: { pct: number; tone: "late" | "open" | "done" }) {
 }
 
 function OrderCard({ g, skuName }: { g: OrderGroup; skuName: (code: string) => string }) {
+  const m = useMeasure();
   return (
     <details className="group rounded-xl border border-border bg-card" data-testid="order-card">
       <summary className="flex cursor-pointer list-none items-center gap-3 p-2.5 [&::-webkit-details-marker]:hidden">
@@ -56,9 +58,7 @@ function OrderCard({ g, skuName }: { g: OrderGroup; skuName: (code: string) => s
             {g.client ?? "(no client)"} · {g.orderCode ?? "(no code)"}
           </span>
           <span className="block truncate text-xs text-muted-foreground">
-            {[g.country, g.type, `${Math.round(g.qtyKg).toLocaleString("en-US")} kg`]
-              .filter(Boolean)
-              .join(" · ")}
+            {[g.country, g.type, `${m.exact(g.qtyKg)} ${m.exactSym}`].filter(Boolean).join(" · ")}
           </span>
           <span className="mt-1 flex flex-wrap gap-1 text-[11px] font-semibold">
             {g.lateDays > 0 && (
@@ -119,6 +119,7 @@ export function PlanOrders({
   skus: Sku[];
   monthLabel: string;
 }) {
+  const m = useMeasure();
   const skuBy = new Map(skus.map((s) => [s.code, s.name]));
   const skuName = (c: string) => skuBy.get(c) ?? "";
   if (groups.length === 0)
@@ -157,14 +158,14 @@ export function PlanOrders({
           B2B &amp; export orders · {monthLabel}
         </h2>
         <span className="text-[11px] text-muted-foreground">
-          {groups.length} orders · {lines} lines · {tons(ordered)} t · ship-by = PM received + 14
+          {groups.length} orders · {lines} lines · {m.big(ordered)} · ship-by = PM received + 14
           days
         </span>
       </div>
       <dl className="mt-3 grid grid-cols-3 gap-2">
         <Tile
           label="Left to pack on late orders"
-          value={`${tons(late.reduce((s, g) => s + left(g), 0))} t`}
+          value={m.big(late.reduce((s, g) => s + left(g), 0))}
           bad
         />
         <Tile label="Open, still on time" value={String(open.length)} />
@@ -246,6 +247,7 @@ export function DataHealth({
   forecastCount: number;
   groups: OrderGroup[];
 }) {
+  const m = useMeasure();
   const lines = ad.orders;
   const exportNoClient = packed.filter((p) => p.kind === "export" && !p.client).length;
   const lateNoReason = lines.filter((l) => l.lateDays > 0 && !l.delay_reason).length;
@@ -371,20 +373,20 @@ export function DataHealth({
           title="Entry · packed"
           lines={[
             `${packed.length} rows${days.length ? ` · ${Number(days[0].slice(8))}–${shortDay(days[days.length - 1])}` : ""}`,
-            `${tons(ad.localKg)} t local · ${tons(ad.exportKg)} t export`,
+            `${m.big(ad.localKg)} local · ${m.big(ad.exportKg)} export`,
           ]}
           ok={packed.length > 0}
         />
         <Source
           title="Items · forecast"
-          lines={[`${forecastCount} SKUs`, `${tons(ad.forecastKg)} t this month`]}
+          lines={[`${forecastCount} SKUs`, `${m.big(ad.forecastKg)} this month`]}
           ok={forecastCount > 0}
         />
         <Source
           title="B2B & Export · orders"
           lines={[
             `${lines.length} lines · ${groups.length} orders`,
-            `${tons(orderedKg)} t ordered · ${groups.length ? pctFmt(groups.reduce((s, g) => s + g.producedKg, 0) / Math.max(1, orderedKg)) : "—"} packed`,
+            `${m.big(orderedKg)} ordered · ${groups.length ? pctFmt(groups.reduce((s, g) => s + g.producedKg, 0) / Math.max(1, orderedKg)) : "—"} packed`,
           ]}
           ok={lines.length > 0}
         />

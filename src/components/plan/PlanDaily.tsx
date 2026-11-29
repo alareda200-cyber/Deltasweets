@@ -10,7 +10,8 @@ import type { Adherence, DayAdherence } from "@/lib/plan-adherence";
 import type { PackedSku, Sku } from "@/lib/packing";
 import { Button } from "@/components/ui/button";
 import { PackedSkusEditor } from "@/components/entry/PackedSkusEditor";
-import { dayNum, longDay, monthShort, shortDay, tons } from "@/components/plan/format";
+import { dayNum, longDay, monthShort, shortDay } from "@/components/plan/format";
+import { useMeasure } from "@/components/plan/measure";
 
 const WEEK = ["Sat", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri"];
 
@@ -61,6 +62,7 @@ export function PlanDaily({
   // PDF export: the calendar and its legend alone, all lines, nothing picked.
   pdf?: boolean;
 }) {
+  const m = useMeasure();
   const [line, setLine] = useState("");
   const [sel, setSel] = useState<string | null>(() => (pdf ? null : ad.lastDay));
   const [open, setOpen] = useState<string | null>(null);
@@ -83,11 +85,13 @@ export function PlanDaily({
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-sm font-semibold md:text-base">
-          {first ? monthShort(first) : ""} · tons a day{line ? ` · ${lineName(line)}` : ""}
+          {first ? monthShort(first) : ""} · {m.unit === "ct" ? "cartons" : "tons"} a day
+          {line ? ` · ${lineName(line)}` : ""}
           {pdf ? " · all lines" : ""}
         </h2>
         <span className="text-[11px] text-muted-foreground">
-          colour = local t vs forecast pace {tons(pace)} t{pdf ? "" : " · tap a day"}
+          colour = local {m.sym} vs forecast pace {m.big(pace)}
+          {pdf ? "" : " · tap a day"}
         </span>
       </div>
       <div className="mt-2 grid grid-cols-7 gap-1 md:gap-1.5" data-testid="packed-days">
@@ -109,7 +113,7 @@ export function PlanDaily({
               type="button"
               disabled={!has}
               aria-pressed={sel === d.day}
-              aria-label={`${shortDay(d.day)}${has ? `, ${tons(v)} t` : d.working ? ", nothing packed" : ", day off"}`}
+              aria-label={`${shortDay(d.day)}${has ? `, ${m.big(v)}` : d.working ? ", nothing packed" : ", day off"}`}
               onClick={() => {
                 setSel(sel === d.day ? null : d.day);
                 setOpen(null);
@@ -128,7 +132,7 @@ export function PlanDaily({
                 {d.friday ? <span className="hidden sm:inline"> · Fri</span> : null}
               </span>
               <span className="text-xs font-extrabold tabular-nums md:text-base">
-                {has ? tons(v) : d.working ? "—" : "off"}
+                {has ? m.cell(v) : d.working ? "—" : "off"}
               </span>
             </button>
           );
@@ -232,6 +236,7 @@ function DayPanel({
   setOpen: (id: string | null) => void;
   onRemoveDay: (day: string, lineId: string) => void;
 }) {
+  const m = useMeasure();
   const rows = packed.filter((r) => r.day === d.day);
   const lines = useMemo(() => {
     const m = new Map<string, { local: number; exp: number; n: number }>();
@@ -260,7 +265,7 @@ function DayPanel({
                 : "bg-destructive/10 text-destructive-strong",
             )}
           >
-            {delta >= 0 ? "▲" : "▼"} {tons(Math.abs(delta))} t vs pace
+            {delta >= 0 ? "▲" : "▼"} {m.big(Math.abs(delta))} vs pace
           </span>
         ) : !d.working ? (
           <span className="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-bold text-primary">
@@ -270,10 +275,10 @@ function DayPanel({
       </div>
       <p className="flex flex-wrap items-baseline gap-x-2">
         <span className="text-3xl font-extrabold tabular-nums md:text-4xl" data-testid="day-local">
-          {tons(d.localKg)} t
+          {m.big(d.localKg)}
         </span>
         <span className="text-sm text-muted-foreground">
-          {skuCount} SKUs{d.exportKg > 0 ? ` · ${tons(d.exportKg)} t export` : ""}
+          {skuCount} SKUs{d.exportKg > 0 ? ` · ${m.big(d.exportKg)} export` : ""}
         </span>
       </p>
       {total > 0 && (
@@ -299,11 +304,11 @@ function DayPanel({
                 {lineName(id)}
                 {x.exp > 0 && (
                   <span className="ml-1.5 text-xs text-muted-foreground">
-                    + {tons(x.exp)} t export
+                    + {m.big(x.exp)} export
                   </span>
                 )}
               </span>
-              <span className="font-bold tabular-nums">{tons(x.local)} t</span>
+              <span className="font-bold tabular-nums">{m.big(x.local)}</span>
               <Button
                 type="button"
                 variant={open === id ? "default" : "outline"}

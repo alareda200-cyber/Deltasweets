@@ -7,7 +7,8 @@ import { cn } from "@/lib/utils";
 import type { Adherence, SkuAdherence, SkuStatus } from "@/lib/plan-adherence";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { kgFmt, num, pctFmt } from "@/components/plan/format";
+import { num, pctFmt } from "@/components/plan/format";
+import { useMeasure } from "@/components/plan/measure";
 
 // ------------------------------------------------------------------ SKUs
 type Tab = "all" | SkuStatus;
@@ -44,6 +45,7 @@ export function SkuBoard({
   lineFilter: string;
   onClearLine: () => void;
 }) {
+  const m = useMeasure();
   const [tab, setTab] = useState<Tab>("all");
   const [sort, setSort] = useState<SortKey>("achieved");
   const [dir, setDir] = useState<"asc" | "desc">("asc");
@@ -220,8 +222,8 @@ export function SkuBoard({
 
       <div className={HEAD_GRID}>
         {head("name", "SKU", "left")}
-        {head("forecast", "Forecast kg")}
-        {head("packed", "Packed kg")}
+        {head("forecast", `Forecast ${m.exactSym}`)}
+        {head("packed", `Packed ${m.exactSym}`)}
         {head("left", "Still to pack")}
         {head("achieved", "Achieved")}
       </div>
@@ -280,6 +282,7 @@ function SkuRow({
   share: number;
   lineName: (id: string | null) => string;
 }) {
+  const m = useMeasure();
   return (
     <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-t border-border px-3 py-2 first:border-t-0 md:grid-cols-[minmax(0,1fr)_96px_96px_96px_88px] md:px-4">
       <div className="min-w-0">
@@ -289,9 +292,11 @@ function SkuRow({
         <span className="flex flex-wrap items-center gap-x-2 text-[11.5px] text-muted-foreground">
           <span className="font-mono">{r.code}</span>
           <span>{lineName(r.lineId)}</span>
-          <span className="tabular-nums">
-            {num(r.packedQty)} / {num(r.forecastQty)} {r.unit ?? ""}
-          </span>
+          {m.unit === "kg" && (
+            <span className="tabular-nums">
+              {num(r.packedQty)} / {num(r.forecastQty)} {r.unit ?? ""}
+            </span>
+          )}
         </span>
         <span className="relative mt-1 block h-1.5 rounded-full bg-muted" aria-hidden="true">
           <span
@@ -309,11 +314,11 @@ function SkuRow({
         </span>
       </div>
       <span className="hidden text-right text-sm tabular-nums md:block">
-        {kgFmt(r.forecastKg ?? 0)}
+        {m.exact(r.forecastKg ?? 0)}
       </span>
-      <span className="hidden text-right text-sm tabular-nums md:block">{kgFmt(r.packedKg)}</span>
+      <span className="hidden text-right text-sm tabular-nums md:block">{m.exact(r.packedKg)}</span>
       <span className="hidden text-right text-sm tabular-nums md:block">
-        {kgFmt(Math.max(0, (r.forecastKg ?? 0) - r.packedKg))}
+        {m.exact(Math.max(0, (r.forecastKg ?? 0) - r.packedKg))}
       </span>
       <span className="text-right">
         <span
@@ -344,6 +349,7 @@ export function SkuBoardPdf({
   ad: Adherence;
   lineName: (id: string | null) => string;
 }) {
+  const m = useMeasure();
   const rows = [...ad.skus].sort((a, b) => {
     if ((a.achieved === null) !== (b.achieved === null)) return a.achieved === null ? 1 : -1;
     return (a.achieved ?? 0) - (b.achieved ?? 0);
@@ -368,8 +374,8 @@ export function SkuBoardPdf({
           </div>
           <div className={HEAD_GRID}>
             <span className="px-1 py-0.5">SKU</span>
-            <span className="px-1 py-0.5 text-right">Forecast kg</span>
-            <span className="px-1 py-0.5 text-right">Packed kg</span>
+            <span className="px-1 py-0.5 text-right">Forecast {m.exactSym}</span>
+            <span className="px-1 py-0.5 text-right">Packed {m.exactSym}</span>
             <span className="px-1 py-0.5 text-right">Still to pack</span>
             <span className="px-1 py-0.5 text-right">Achieved</span>
           </div>

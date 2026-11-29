@@ -4,7 +4,8 @@
 // fairly with whole ones.
 import { cn } from "@/lib/utils";
 import type { MonthTons } from "@/lib/plan-adherence";
-import { monthShort, shortDay, tons } from "@/components/plan/format";
+import { monthShort, shortDay } from "@/components/plan/format";
+import { useMeasure } from "@/components/plan/measure";
 
 const perDay = (kg: number, days: number) => (days > 0 ? kg / 1000 / days : null);
 
@@ -46,6 +47,7 @@ export function PlanMonthly({
   lineName: (id: string | null) => string;
   color: (id: string | null) => string;
 }) {
+  const ms = useMeasure();
   const shown = months.filter((m) => m.totalKg > 0);
   if (shown.length === 0)
     return (
@@ -88,8 +90,8 @@ export function PlanMonthly({
           month
         </h2>
         <span className="text-[11px] text-muted-foreground">
-          {tons(totalKg)} t · {totalDays} working days
-          {best ? ` · best ${monthShort(best.month)} ${tons(best.totalKg)} t` : ""}
+          {ms.big(totalKg)} · {totalDays} working days
+          {best ? ` · best ${monthShort(best.month)} ${ms.big(best.totalKg)}` : ""}
         </span>
       </div>
       <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-4 md:gap-3">
@@ -104,11 +106,13 @@ export function PlanMonthly({
               className="min-w-0 rounded-xl border border-border p-2.5 md:p-3"
             >
               <p className="flex items-baseline justify-between gap-1">
-                <span className="truncate text-xs font-semibold">{c.label} · t / working day</span>
+                <span className="truncate text-xs font-semibold">
+                  {c.label} · {ms.kSym} / working day
+                </span>
               </p>
               <p className="flex items-baseline gap-2">
                 <span className="text-lg font-extrabold tabular-nums md:text-xl">
-                  {last === null ? "—" : `${last.toFixed(1)} t`}
+                  {last === null ? "—" : ms.k(last)}
                 </span>
                 {diff !== null && (
                   <span
@@ -137,10 +141,10 @@ export function PlanMonthly({
                   {lineName(id)}
                 </th>
               ))}
-              <th className="px-2 py-2 text-right font-semibold">Total t</th>
+              <th className="px-2 py-2 text-right font-semibold">Total {ms.sym}</th>
               <th className="px-2 py-2 text-left font-semibold">Local / export</th>
               <th className="px-2 py-2 text-right font-semibold">Days</th>
-              <th className="px-3 py-2 text-right font-semibold">t / day</th>
+              <th className="px-3 py-2 text-right font-semibold">{ms.kSym} / day</th>
             </tr>
           </thead>
           <tbody>
@@ -152,10 +156,10 @@ export function PlanMonthly({
                 </td>
                 {lineIds.map((id) => (
                   <td key={id} className="px-2 py-2 text-right tabular-nums">
-                    {m.byLine.get(id) ? tons(m.byLine.get(id)!) : "—"}
+                    {m.byLine.get(id) ? ms.num(m.byLine.get(id)!) : "—"}
                   </td>
                 ))}
-                <td className="px-2 py-2 text-right font-bold tabular-nums">{tons(m.totalKg)}</td>
+                <td className="px-2 py-2 text-right font-bold tabular-nums">{ms.num(m.totalKg)}</td>
                 <td className="px-2 py-2">
                   <span
                     className="flex h-2 w-28 overflow-hidden rounded-full bg-muted"
@@ -171,7 +175,7 @@ export function PlanMonthly({
                     />
                   </span>
                   <span className="text-[11px] text-muted-foreground tabular-nums">
-                    {tons(m.exportKg)} t export
+                    {ms.big(m.exportKg)} export
                   </span>
                 </td>
                 <td className="px-2 py-2 text-right tabular-nums">{m.workingDays}</td>

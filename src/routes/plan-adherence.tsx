@@ -64,6 +64,17 @@ import { lineColors, longDay } from "@/components/plan/format";
 import { ConfirmDialog } from "@/components/settings/shared";
 import { closedDays, monthlyTons, planAdherence } from "@/lib/plan-adherence";
 import { groupOrders } from "@/lib/orders";
+import { inCartons, type OtherUnitRow, type PlanUnit } from "@/lib/plan-unit";
+import { KG, MeasureContext, measureOf } from "@/components/plan/measure";
+
+const UNIT_KEY = "ds-plan-unit";
+function storedUnit(): PlanUnit {
+  try {
+    return localStorage.getItem(UNIT_KEY) === "ct" ? "ct" : "kg";
+  } catch {
+    return "kg";
+  }
+}
 
 const VIEWS = ["forecast", "daily", "monthly", "orders"] as const;
 type View = (typeof VIEWS)[number];
@@ -146,7 +157,33 @@ function PlanAdherencePage() {
     () => (packedQ.data ?? []).filter((p) => p.day >= monthStart && p.day <= monthEnd),
     [packedQ.data, monthStart, monthEnd],
   );
-  const ad = useMemo(
+  // kg or cartons (src/lib/plan-unit.ts): the carton view rewrites the inputs
+  // so every "kg" below is a carton count; Data health always reads the data
+  // as it is (kg).
+  const [unit, setUnitState] = useState<PlanUnit>(storedUnit);
+  const setUnit = (u: PlanUnit) => {
+    setUnitState(u);
+    try {
+      localStorage.setItem(UNIT_KEY, u);
+    } catch {
+      // private mode: the choice lasts for this visit only
+    }
+  };
+  const measure = measureOf(unit);
+  const view_ = useMemo(() => {
+    const base = {
+      skus,
+      forecasts: forecastsQ.data ?? [],
+      packed: packedQ.data ?? [],
+    };
+    if (unit === "kg") return { ...base, other: [] };
+    return inCartons({ ...base, packedMonth });
+  }, [unit, skus, forecastsQ.data, packedQ.data, packedMonth]);
+  const viewPackedMonth = useMemo(
+    () => view_.packed.filter((p) => p.day >= monthStart && p.day <= monthEnd),
+    [view_.packed, monthStart, monthEnd],
+  );
+  const adKg = useMemo(
     () =>
       planAdherence({
         month,
@@ -159,14 +196,37 @@ function PlanAdherencePage() {
       }),
     [month, forecastsQ.data, packedMonth, skus, closed, today, ordersQ.data],
   );
-  const groups = useMemo(() => {
-    const w = new Map(skus.map((s) => [s.code, s.kg_per_unit]));
-    return groupOrders(ad.orders, (c) => w.get(c) ?? null);
-  }, [ad.orders, skus]);
-  const insights = useMemo(() => buildInsights(ad, groups, lineName), [ad, groups, lines]); // eslint-disable-line react-hooks/exhaustive-deps
+  const ad = useMemo(
+    () =>
+      unit === "kg"
+        ? adKg
+        : planAdherence({
+            month,
+            forecasts: view_.forecasts,
+            packed: viewPackedMonth,
+            skus: view_.skus,
+            closed,
+            today,
+            orders: ordersQ.data ?? [],
+          }),
+    [unit, adKg, month, view_, viewPackedMonth, closed, today, ordersQ.data],
+  );
+  const groupsOf = (a: typeof ad, list: typeof skus) => {
+    const w = new Map(list.map((s) => [s.code, s.kg_per_unit]));
+    return groupOrders(a.orders, (c) => w.get(c) ?? null);
+  };
+  const groups = useMemo(() => groupsOf(ad, view_.skus), [ad, view_.skus]); // eslint-disable-line react-hooks/exhaustive-deps
+  const groupsKg = useMemo(
+    () => (unit === "kg" ? groups : groupsOf(adKg, skus)),
+    [unit, groups, adKg, skus], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const insights = useMemo(
+    () => buildInsights(ad, groups, lineName, measure),
+    [ad, groups, lines, measure], // eslint-disable-line react-hooks/exhaustive-deps
+  );
   const monthly = useMemo(
-    () => monthlyTons({ months, packed: packedQ.data ?? [], closed, today }),
-    [packedQ.data, closed, today, month], // eslint-disable-line react-hooks/exhaustive-deps
+    () => monthlyTons({ months, packed: view_.packed, closed, today }),
+    [view_.packed, closed, today, month], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const monthHasClosedDays = [...closedDays(closed)].some((d) => d >= monthStart && d <= monthEnd);
   const lateCount = groups.filter((g) => g.state === "late").length;
@@ -213,11 +273,11 @@ function PlanAdherencePage() {
         from: monthStart,
         to: ad.lastDay ?? monthEnd,
         onProgress: (msg) => setExportProgress(msg),
-        filename: `Plan_adherence_${companyName.replace(/[^a-z0-9]+/gi, "_")}_${month}.pdf`,
+        filename: `Plan_adherence_${companyName.replace(/[^a-z0-9]+/gi, "_")}_${month}${unit === "ct" ? "_cartons" : ""}.pdf`,
         forceDesktopMedia: true,
       });
       toast.success("PDF exported successfully");
-      void logAudit("plan.export_pdf", "plan", month, { month });
+      void logAudit("plan.export_pdf", "plan", month, { month, unit });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       toast.error(`PDF export failed: ${msg}`);
@@ -251,362 +311,405 @@ function PlanAdherencePage() {
   ];
 
   return (
-    <AppShell>
-      <div
-        className="mx-auto flex w-full max-w-6xl flex-col gap-3 md:gap-4"
-        data-testid="plan-page"
-      >
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Plan adherence · forecast vs packed
-            </p>
-            <h1 className="text-2xl font-bold tracking-tight md:text-3xl">{monthLabel(month)}</h1>
-            {ad.lastDay && (
-              <p
-                className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground"
-                data-testid="plan-stamp"
-              >
-                <i aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-success-strong" />
-                Data to {longDay(ad.lastDay)} · day {ad.daysOver} of {ad.workingDays} working days
+    <MeasureContext.Provider value={measure}>
+      <AppShell>
+        <div
+          className="mx-auto flex w-full max-w-6xl flex-col gap-3 md:gap-4"
+          data-testid="plan-page"
+        >
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Plan adherence · forecast vs packed
               </p>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <div
-              className="inline-flex h-11 items-center rounded-lg border border-border bg-card md:h-9"
-              data-pdf-exclude="true"
-            >
-              <button
-                type="button"
-                aria-label="Previous month"
-                className="flex h-full w-10 items-center justify-center text-muted-foreground hover:text-foreground"
-                onClick={() =>
-                  navigate({ search: { month: shiftMonth(-1), view: search.view }, replace: true })
-                }
+              <h1 className="text-2xl font-bold tracking-tight md:text-3xl">{monthLabel(month)}</h1>
+              {ad.lastDay && (
+                <p
+                  className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground"
+                  data-testid="plan-stamp"
+                >
+                  <i aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-success-strong" />
+                  Data to {longDay(ad.lastDay)} · day {ad.daysOver} of {ad.workingDays} working days
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                role="group"
+                aria-label="Show figures in"
+                className="inline-flex items-center rounded-lg border border-border bg-card p-0.5 md:h-9"
+                data-pdf-exclude="true"
+                data-testid="plan-unit"
               >
-                <ChevronLeft className="h-4 w-4" />
-              </button>
-              <label className="relative">
-                <span className="block min-w-[5.5rem] text-center text-sm font-semibold">
-                  {new Date(`${monthStart}T00:00:00`).toLocaleDateString("en-GB", {
-                    month: "short",
-                    year: "numeric",
-                  })}
-                </span>
-                <input
-                  type="month"
-                  aria-label="Month"
-                  value={month}
-                  onChange={(e) =>
-                    e.target.value &&
+                {(
+                  [
+                    ["kg", "kg"],
+                    ["ct", "Cartons"],
+                  ] as const
+                ).map(([u, label]) => (
+                  <button
+                    key={u}
+                    type="button"
+                    aria-pressed={unit === u}
+                    onClick={() => setUnit(u)}
+                    className={cn(
+                      "h-11 rounded-md px-3 text-sm font-semibold md:h-full",
+                      unit === u
+                        ? "bg-foreground text-background"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div
+                className="inline-flex h-11 items-center rounded-lg border border-border bg-card md:h-9"
+                data-pdf-exclude="true"
+              >
+                <button
+                  type="button"
+                  aria-label="Previous month"
+                  className="flex h-full w-10 items-center justify-center text-muted-foreground hover:text-foreground"
+                  onClick={() =>
                     navigate({
-                      search: { month: e.target.value, view: search.view },
+                      search: { month: shiftMonth(-1), view: search.view },
                       replace: true,
                     })
                   }
-                  className="absolute inset-0 cursor-pointer opacity-0"
-                />
-              </label>
-              <button
-                type="button"
-                aria-label="Next month"
-                className="flex h-full w-10 items-center justify-center text-muted-foreground hover:text-foreground"
-                onClick={() =>
-                  navigate({ search: { month: shiftMonth(1), view: search.view }, replace: true })
-                }
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <label className="relative">
+                  <span className="block min-w-[5.5rem] text-center text-sm font-semibold">
+                    {new Date(`${monthStart}T00:00:00`).toLocaleDateString("en-GB", {
+                      month: "short",
+                      year: "numeric",
+                    })}
+                  </span>
+                  <input
+                    type="month"
+                    aria-label="Month"
+                    value={month}
+                    onChange={(e) =>
+                      e.target.value &&
+                      navigate({
+                        search: { month: e.target.value, view: search.view },
+                        replace: true,
+                      })
+                    }
+                    className="absolute inset-0 cursor-pointer opacity-0"
+                  />
+                </label>
+                <button
+                  type="button"
+                  aria-label="Next month"
+                  className="flex h-full w-10 items-center justify-center text-muted-foreground hover:text-foreground"
+                  onClick={() =>
+                    navigate({ search: { month: shiftMonth(1), view: search.view }, replace: true })
+                  }
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+              <Button
+                variant="outline"
+                className="h-11 md:h-9"
+                onClick={handleExportPdf}
+                disabled={exporting || loading || failed || monthEmpty}
+                data-pdf-exclude="true"
+                data-testid="plan-export-pdf"
               >
-                <ChevronRight className="h-4 w-4" />
-              </button>
-            </div>
-            <Button
-              variant="outline"
-              className="h-11 md:h-9"
-              onClick={handleExportPdf}
-              disabled={exporting || loading || failed || monthEmpty}
-              data-pdf-exclude="true"
-              data-testid="plan-export-pdf"
-            >
-              {exporting ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <FileDown className="h-4 w-4" />
+                {exporting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <FileDown className="h-4 w-4" />
+                )}
+                {exporting ? (
+                  <span className="max-w-[9rem] truncate sm:max-w-none">
+                    {exportProgress || "Preparing PDF…"}
+                  </span>
+                ) : (
+                  <>
+                    <span className="hidden sm:inline">Export PDF</span>
+                    <span className="sm:hidden">PDF</span>
+                  </>
+                )}
+              </Button>
+              {canUpdate && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button className="h-11 md:h-9" data-pdf-exclude="true">
+                      <ClipboardPaste className="mr-1.5 h-4 w-4" />
+                      <span className="hidden sm:inline">Update data</span>
+                      <span className="sm:hidden">Update</span>
+                      <ChevronDown className="ml-1 h-4 w-4" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-64">
+                    {canPastePacked && (
+                      <DropdownMenuItem
+                        onSelect={() => setPanel("fg")}
+                        className="flex-col items-start"
+                      >
+                        <span className="flex items-center gap-1.5 font-medium">
+                          <FileSpreadsheet className="h-4 w-4 text-primary" />
+                          Upload FG workbook
+                        </span>
+                        <span className="text-xs text-muted-foreground">
+                          Packed SKUs, forecast and orders from the .xlsx
+                        </span>
+                      </DropdownMenuItem>
+                    )}
+                    {canPastePacked && (
+                      <DropdownMenuItem
+                        onSelect={() => setPanel("packed")}
+                        className="flex-col items-start"
+                      >
+                        <span className="font-medium">Paste packed SKUs</span>
+                        <span className="text-xs text-muted-foreground">
+                          A day&rsquo;s sheet, every line at once
+                        </span>
+                      </DropdownMenuItem>
+                    )}
+                    {canForecast && (
+                      <DropdownMenuItem
+                        onSelect={() => setPanel("forecast")}
+                        className="flex-col items-start"
+                      >
+                        <span className="font-medium">Paste forecast</span>
+                        <span className="text-xs text-muted-foreground">
+                          Code · name · line · qty for {monthLabel(month)}
+                        </span>
+                      </DropdownMenuItem>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
               )}
-              {exporting ? (
-                <span className="max-w-[9rem] truncate sm:max-w-none">
-                  {exportProgress || "Preparing PDF…"}
-                </span>
-              ) : (
+            </div>
+          </div>
+
+          {panel === "fg" && (
+            <FgUploadPanel
+              skus={skus}
+              lines={lines}
+              canForecast={canForecast}
+              onDone={() => setPanel(null)}
+            />
+          )}
+          {panel === "packed" && (
+            <PackedPastePanel
+              skus={skus}
+              lines={lines}
+              defaultDay={today.slice(0, 7) === month ? today : monthEnd}
+              onDone={() => setPanel(null)}
+            />
+          )}
+          {panel === "forecast" && (
+            <ForecastPastePanel
+              skus={skus}
+              month={month}
+              hasForecast={(forecastsQ.data ?? []).length > 0}
+              onDone={() => setPanel(null)}
+            />
+          )}
+
+          {failed ? (
+            <p className="rounded-xl border border-border bg-card p-6 text-sm text-destructive-strong">
+              The forecast, the packed SKUs or the orders didn&rsquo;t load. Reload the page to try
+              again.
+            </p>
+          ) : loading ? (
+            <p className="text-sm text-muted-foreground">Loading…</p>
+          ) : ad.forecastKg === 0 &&
+            ad.packedKg === 0 &&
+            ad.exportKg === 0 &&
+            groups.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-border bg-card p-8 text-center text-sm text-muted-foreground">
+              No forecast and nothing packed in {monthLabel(month)} yet.
+              {canUpdate ? " Use Update data to upload the FG workbook or paste them." : ""}
+            </div>
+          ) : (
+            <>
+              <PlanHero ad={ad} groups={groups} closedNote={monthHasClosedDays} />
+              <OtherUnits rows={view_.other} lineName={lineName} />
+              <InsightCards items={insights} />
+              <div
+                role="tablist"
+                aria-label="Plan views"
+                className="-mx-1 flex gap-1 overflow-x-auto rounded-2xl border border-border bg-card p-1 shadow-card md:mx-0"
+                data-pdf-exclude="true"
+              >
+                {tabs.map((t) => (
+                  <button
+                    key={t.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={view === t.key}
+                    onClick={() => setView(t.key)}
+                    className={cn(
+                      "inline-flex h-11 shrink-0 items-center gap-2 rounded-xl px-3.5 text-sm font-semibold md:h-10",
+                      view === t.key
+                        ? "bg-foreground text-background"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {t.label}
+                    {t.chip && (
+                      <span
+                        className={cn(
+                          "rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums",
+                          view === t.key
+                            ? "bg-background/20"
+                            : t.chipTone === "late"
+                              ? "bg-destructive/10 text-destructive-strong"
+                              : "bg-muted text-muted-foreground",
+                        )}
+                      >
+                        {t.chip}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+
+              {view === "forecast" && (
                 <>
-                  <span className="hidden sm:inline">Export PDF</span>
-                  <span className="sm:hidden">PDF</span>
+                  {ad.noWeight > 0 && (
+                    <p className="rounded-lg bg-warning/10 px-3 py-2 text-xs font-medium text-warning-strong">
+                      {ad.noWeight} forecast {ad.noWeight === 1 ? "SKU has" : "SKUs have"} no kg per
+                      unit in Settings › Packing, so {ad.noWeight === 1 ? "it is" : "they are"} left
+                      out of the kg totals.
+                    </p>
+                  )}
+                  <LineBullets
+                    ad={ad}
+                    lineName={lineName}
+                    color={color}
+                    selected={lineFilter}
+                    onPick={(id) => setLineFilter((cur) => (cur === id ? "" : id))}
+                  />
+                  <SkuBoard
+                    ad={ad}
+                    lineName={lineName}
+                    lineFilter={lineFilter}
+                    onClearLine={() => setLineFilter("")}
+                  />
                 </>
               )}
-            </Button>
-            {canUpdate && (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button className="h-11 md:h-9" data-pdf-exclude="true">
-                    <ClipboardPaste className="mr-1.5 h-4 w-4" />
-                    <span className="hidden sm:inline">Update data</span>
-                    <span className="sm:hidden">Update</span>
-                    <ChevronDown className="ml-1 h-4 w-4" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-64">
-                  {canPastePacked && (
-                    <DropdownMenuItem
-                      onSelect={() => setPanel("fg")}
-                      className="flex-col items-start"
-                    >
-                      <span className="flex items-center gap-1.5 font-medium">
-                        <FileSpreadsheet className="h-4 w-4 text-primary" />
-                        Upload FG workbook
-                      </span>
-                      <span className="text-xs text-muted-foreground">
-                        Packed SKUs, forecast and orders from the .xlsx
-                      </span>
-                    </DropdownMenuItem>
-                  )}
-                  {canPastePacked && (
-                    <DropdownMenuItem
-                      onSelect={() => setPanel("packed")}
-                      className="flex-col items-start"
-                    >
-                      <span className="font-medium">Paste packed SKUs</span>
-                      <span className="text-xs text-muted-foreground">
-                        A day&rsquo;s sheet, every line at once
-                      </span>
-                    </DropdownMenuItem>
-                  )}
-                  {canForecast && (
-                    <DropdownMenuItem
-                      onSelect={() => setPanel("forecast")}
-                      className="flex-col items-start"
-                    >
-                      <span className="font-medium">Paste forecast</span>
-                      <span className="text-xs text-muted-foreground">
-                        Code · name · line · qty for {monthLabel(month)}
-                      </span>
-                    </DropdownMenuItem>
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )}
-          </div>
-        </div>
-
-        {panel === "fg" && (
-          <FgUploadPanel
-            skus={skus}
-            lines={lines}
-            canForecast={canForecast}
-            onDone={() => setPanel(null)}
-          />
-        )}
-        {panel === "packed" && (
-          <PackedPastePanel
-            skus={skus}
-            lines={lines}
-            defaultDay={today.slice(0, 7) === month ? today : monthEnd}
-            onDone={() => setPanel(null)}
-          />
-        )}
-        {panel === "forecast" && (
-          <ForecastPastePanel
-            skus={skus}
-            month={month}
-            hasForecast={(forecastsQ.data ?? []).length > 0}
-            onDone={() => setPanel(null)}
-          />
-        )}
-
-        {failed ? (
-          <p className="rounded-xl border border-border bg-card p-6 text-sm text-destructive-strong">
-            The forecast, the packed SKUs or the orders didn&rsquo;t load. Reload the page to try
-            again.
-          </p>
-        ) : loading ? (
-          <p className="text-sm text-muted-foreground">Loading…</p>
-        ) : ad.forecastKg === 0 && ad.packedKg === 0 && ad.exportKg === 0 && groups.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-border bg-card p-8 text-center text-sm text-muted-foreground">
-            No forecast and nothing packed in {monthLabel(month)} yet.
-            {canUpdate ? " Use Update data to upload the FG workbook or paste them." : ""}
-          </div>
-        ) : (
-          <>
-            <PlanHero ad={ad} groups={groups} closedNote={monthHasClosedDays} />
-            <InsightCards items={insights} />
-            <div
-              role="tablist"
-              aria-label="Plan views"
-              className="-mx-1 flex gap-1 overflow-x-auto rounded-2xl border border-border bg-card p-1 shadow-card md:mx-0"
-              data-pdf-exclude="true"
-            >
-              {tabs.map((t) => (
-                <button
-                  key={t.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={view === t.key}
-                  onClick={() => setView(t.key)}
-                  className={cn(
-                    "inline-flex h-11 shrink-0 items-center gap-2 rounded-xl px-3.5 text-sm font-semibold md:h-10",
-                    view === t.key
-                      ? "bg-foreground text-background"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {t.label}
-                  {t.chip && (
-                    <span
-                      className={cn(
-                        "rounded-full px-1.5 py-0.5 text-[11px] font-bold tabular-nums",
-                        view === t.key
-                          ? "bg-background/20"
-                          : t.chipTone === "late"
-                            ? "bg-destructive/10 text-destructive-strong"
-                            : "bg-muted text-muted-foreground",
-                      )}
-                    >
-                      {t.chip}
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-
-            {view === "forecast" && (
-              <>
-                {ad.noWeight > 0 && (
-                  <p className="rounded-lg bg-warning/10 px-3 py-2 text-xs font-medium text-warning-strong">
-                    {ad.noWeight} forecast {ad.noWeight === 1 ? "SKU has" : "SKUs have"} no kg per
-                    unit in Settings › Packing, so {ad.noWeight === 1 ? "it is" : "they are"} left
-                    out of the kg totals.
-                  </p>
-                )}
-                <LineBullets
+              {view === "daily" && (
+                <PlanDaily
+                  key={month}
                   ad={ad}
+                  packed={viewPackedMonth}
+                  today={today}
                   lineName={lineName}
                   color={color}
-                  selected={lineFilter}
-                  onPick={(id) => setLineFilter((cur) => (cur === id ? "" : id))}
+                  skus={skus}
+                  canEdit={canPastePacked}
+                  onRemoveDay={(day, lineId) => setDropDay({ day, lineId })}
                 />
-                <SkuBoard
-                  ad={ad}
-                  lineName={lineName}
-                  lineFilter={lineFilter}
-                  onClearLine={() => setLineFilter("")}
+              )}
+              {view === "monthly" && (
+                <PlanMonthly months={monthly} lineName={lineName} color={color} />
+              )}
+              {view === "orders" && (
+                <PlanOrders groups={groups} skus={skus} monthLabel={monthLabel(month)} />
+              )}
+              <MeasureContext.Provider value={KG}>
+                <DataHealth
+                  ad={adKg}
+                  packed={packedMonth}
+                  forecastCount={(forecastsQ.data ?? []).length}
+                  groups={groupsKg}
                 />
-              </>
-            )}
-            {view === "daily" && (
+              </MeasureContext.Provider>
+            </>
+          )}
+        </div>
+        {pdfAll &&
+          createPortal(
+            // Off screen, at the capture width: the whole month, all four tabs.
+            <div
+              ref={exportRef}
+              aria-hidden="true"
+              data-pdf-capturing="true"
+              className="pointer-events-none fixed top-0 flex w-[1280px] flex-col gap-4"
+              style={{ left: -20000 }}
+            >
+              <div data-pdf-section="hero" className="flex flex-col gap-4">
+                <PlanHero ad={ad} groups={groups} closedNote={monthHasClosedDays} />
+                <OtherUnits rows={view_.other} lineName={lineName} />
+              </div>
+              {insights.length > 0 && (
+                <div data-pdf-section="insights">
+                  <InsightCards items={insights} />
+                </div>
+              )}
+              {(hasLineBullets || ad.noWeight > 0) && (
+                <div data-pdf-section="lines" className="flex flex-col gap-4">
+                  {ad.noWeight > 0 && (
+                    <p className="rounded-lg bg-warning/10 px-3 py-2 text-xs font-medium text-warning-strong">
+                      {ad.noWeight} forecast {ad.noWeight === 1 ? "SKU has" : "SKUs have"} no kg per
+                      unit in Settings › Packing, so {ad.noWeight === 1 ? "it is" : "they are"} left
+                      out of the kg totals.
+                    </p>
+                  )}
+                  <LineBullets
+                    ad={ad}
+                    lineName={lineName}
+                    color={color}
+                    selected=""
+                    onPick={() => {}}
+                  />
+                </div>
+              )}
+              <SkuBoardPdf ad={ad} lineName={lineName} />
               <PlanDaily
-                key={month}
+                pdf
                 ad={ad}
-                packed={packedMonth}
+                packed={viewPackedMonth}
                 today={today}
                 lineName={lineName}
                 color={color}
                 skus={skus}
-                canEdit={canPastePacked}
-                onRemoveDay={(day, lineId) => setDropDay({ day, lineId })}
+                canEdit={false}
+                onRemoveDay={() => {}}
               />
-            )}
-            {view === "monthly" && (
-              <PlanMonthly months={monthly} lineName={lineName} color={color} />
-            )}
-            {view === "orders" && (
-              <PlanOrders groups={groups} skus={skus} monthLabel={monthLabel(month)} />
-            )}
-            <DataHealth
-              ad={ad}
-              packed={packedMonth}
-              forecastCount={(forecastsQ.data ?? []).length}
-              groups={groups}
-            />
-          </>
-        )}
-      </div>
-      {pdfAll &&
-        createPortal(
-          // Off screen, at the capture width: the whole month, all four tabs.
-          <div
-            ref={exportRef}
-            aria-hidden="true"
-            data-pdf-capturing="true"
-            className="pointer-events-none fixed top-0 flex w-[1280px] flex-col gap-4"
-            style={{ left: -20000 }}
-          >
-            <div data-pdf-section="hero">
-              <PlanHero ad={ad} groups={groups} closedNote={monthHasClosedDays} />
-            </div>
-            {insights.length > 0 && (
-              <div data-pdf-section="insights">
-                <InsightCards items={insights} />
+              <div data-pdf-section="monthly">
+                <PlanMonthly months={monthly} lineName={lineName} color={color} />
               </div>
-            )}
-            {(hasLineBullets || ad.noWeight > 0) && (
-              <div data-pdf-section="lines" className="flex flex-col gap-4">
-                {ad.noWeight > 0 && (
-                  <p className="rounded-lg bg-warning/10 px-3 py-2 text-xs font-medium text-warning-strong">
-                    {ad.noWeight} forecast {ad.noWeight === 1 ? "SKU has" : "SKUs have"} no kg per
-                    unit in Settings › Packing, so {ad.noWeight === 1 ? "it is" : "they are"} left
-                    out of the kg totals.
-                  </p>
-                )}
-                <LineBullets
-                  ad={ad}
-                  lineName={lineName}
-                  color={color}
-                  selected=""
-                  onPick={() => {}}
-                />
+              <div data-pdf-section="orders">
+                <PlanOrders groups={groups} skus={skus} monthLabel={monthLabel(month)} />
               </div>
-            )}
-            <SkuBoardPdf ad={ad} lineName={lineName} />
-            <PlanDaily
-              pdf
-              ad={ad}
-              packed={packedMonth}
-              today={today}
-              lineName={lineName}
-              color={color}
-              skus={skus}
-              canEdit={false}
-              onRemoveDay={() => {}}
-            />
-            <div data-pdf-section="monthly">
-              <PlanMonthly months={monthly} lineName={lineName} color={color} />
-            </div>
-            <div data-pdf-section="orders">
-              <PlanOrders groups={groups} skus={skus} monthLabel={monthLabel(month)} />
-            </div>
-            <div data-pdf-section="health">
-              <DataHealth
-                ad={ad}
-                packed={packedMonth}
-                forecastCount={(forecastsQ.data ?? []).length}
-                groups={groups}
-              />
-            </div>
-          </div>,
-          document.body,
-        )}
-      <ConfirmDialog
-        open={!!dropDay}
-        onOpenChange={(o) => !o && setDropDay(null)}
-        title={dropDay ? `Remove ${lineName(dropDay.lineId)} · ${dayLabel(dropDay.day)}?` : ""}
-        description={
-          <p>
-            All its packed SKUs are removed. The day&rsquo;s entry keeps the packing actual it has
-            now; change it there if it should change too.
-          </p>
-        }
-        confirmLabel="Remove"
-        onConfirm={() => (dropDay ? removeDay(dropDay.day, dropDay.lineId) : undefined)}
-      />
-    </AppShell>
+              <div data-pdf-section="health">
+                <MeasureContext.Provider value={KG}>
+                  <DataHealth
+                    ad={adKg}
+                    packed={packedMonth}
+                    forecastCount={(forecastsQ.data ?? []).length}
+                    groups={groupsKg}
+                  />
+                </MeasureContext.Provider>
+              </div>
+            </div>,
+            document.body,
+          )}
+        <ConfirmDialog
+          open={!!dropDay}
+          onOpenChange={(o) => !o && setDropDay(null)}
+          title={dropDay ? `Remove ${lineName(dropDay.lineId)} · ${dayLabel(dropDay.day)}?` : ""}
+          description={
+            <p>
+              All its packed SKUs are removed. The day&rsquo;s entry keeps the packing actual it has
+              now; change it there if it should change too.
+            </p>
+          }
+          confirmLabel="Remove"
+          onConfirm={() => (dropDay ? removeDay(dropDay.day, dropDay.lineId) : undefined)}
+        />
+      </AppShell>
+    </MeasureContext.Provider>
   );
 }
 
@@ -864,5 +967,36 @@ function ForecastPastePanel({
         </Button>
       </div>
     </section>
+  );
+}
+
+// Carton view: packing in SKUs whose unit isn't a carton (علبة, كيس, كيلو, …)
+// can't be added to cartons, so it is named here instead of counted.
+function OtherUnits({
+  rows,
+  lineName,
+}: {
+  rows: OtherUnitRow[];
+  lineName: (id: string | null) => string;
+}) {
+  if (rows.length === 0) return null;
+  return (
+    <p
+      className="flex flex-wrap items-center gap-1.5 rounded-xl border border-dashed border-border bg-card px-3 py-2 text-xs text-muted-foreground"
+      data-testid="plan-other-units"
+    >
+      <span className="font-semibold text-foreground">Not in cartons:</span>
+      {rows.map((r) => (
+        <span
+          key={`${r.lineId}|${r.unit}`}
+          className="rounded-full bg-muted px-2 py-0.5 tabular-nums"
+        >
+          {lineName(r.lineId)} · {Math.round(r.qty).toLocaleString("en-US")}{" "}
+          <span dir="rtl">{r.unit}</span>
+          {r.kg > 0 ? ` · ${Math.round(r.kg).toLocaleString("en-US")} kg` : ""}
+        </span>
+      ))}
+      <span>Their unit isn&rsquo;t a carton (Settings › Packing), so they are left out here.</span>
+    </p>
   );
 }

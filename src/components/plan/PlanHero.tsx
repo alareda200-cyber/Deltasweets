@@ -16,7 +16,8 @@ import { cn } from "@/lib/utils";
 import type { Adherence } from "@/lib/plan-adherence";
 import type { OrderGroup } from "@/lib/orders";
 import type { Insight } from "@/lib/plan-insights";
-import { pctFmt, shortDay, tons } from "@/components/plan/format";
+import { pctFmt, shortDay } from "@/components/plan/format";
+import { useMeasure } from "@/components/plan/measure";
 
 // ------------------------------------------------------------------ hero
 export function PlanHero({
@@ -28,6 +29,7 @@ export function PlanHero({
   groups: OrderGroup[];
   closedNote: boolean;
 }) {
+  const m = useMeasure();
   const achieved = ad.achieved ?? 0;
   const gapPts = Math.round((achieved - ad.share) * 100);
   const ahead = gapPts >= 0;
@@ -91,7 +93,7 @@ export function PlanHero({
             <span className="text-2xl font-bold">%</span>
           </span>
           <span className="text-sm text-muted-foreground">
-            of the month&rsquo;s forecast · {tons(ad.packedKg)} of {tons(ad.forecastKg)} t
+            of the month&rsquo;s forecast · {m.num(ad.packedKg)} of {m.big(ad.forecastKg)}
           </span>
         </p>
         {ad.forecastKg > 0 && (
@@ -119,27 +121,27 @@ export function PlanHero({
             <p className="flex flex-wrap gap-x-3 gap-y-1 text-[11.5px] text-muted-foreground">
               <span>
                 <i className="mr-1 inline-block h-2.5 w-0.5 bg-foreground align-middle" />
-                Expected by now <b className="text-foreground">{tons(ad.shouldKg)} t</b>
+                Expected by now <b className="text-foreground">{m.big(ad.shouldKg)}</b>
               </span>
               <span>
                 <i className="mr-1 inline-block h-2.5 w-0.5 bg-success-strong align-middle" />
-                Forecast <b className="text-foreground">{tons(ad.forecastKg)} t</b>
+                Forecast <b className="text-foreground">{m.big(ad.forecastKg)}</b>
               </span>
               {proj !== null && (
                 <span data-testid="plan-projection">
                   <i className="mr-1 inline-block h-2 w-3 border border-dashed border-primary/60 bg-primary/15 align-middle" />
                   Month end{" "}
                   <b className="text-foreground">
-                    {tons(proj)} t · {pctFmt(proj / ad.forecastKg)}
+                    {m.big(proj)} · {pctFmt(proj / ad.forecastKg)}
                   </b>
-                  {rate !== null && <> at {tons(rate)} t a working day</>}
+                  {rate !== null && <> at {m.big(rate)} a working day</>}
                 </span>
               )}
             </p>
           </>
         )}
         <dl className="mt-1 grid grid-cols-3 gap-2">
-          <MiniStat label="Export packed" value={`${tons(ad.exportKg)} t`} testId="plan-export" />
+          <MiniStat label="Export packed" value={m.big(ad.exportKg)} testId="plan-export" />
           <MiniStat
             label="Orders packed"
             value={orderedKg > 0 ? pctFmt(producedKg / orderedKg) : "—"}
@@ -154,7 +156,7 @@ export function PlanHero({
         </dl>
         {ad.neededPerDay !== null && ad.forecastKg > ad.packedKg && (
           <p className="text-xs text-muted-foreground">
-            {tons(ad.neededPerDay)} t a working day closes the forecast in the {ad.daysLeft}{" "}
+            {m.big(ad.neededPerDay)} a working day closes the forecast in the {ad.daysLeft}{" "}
             {ad.daysLeft === 1 ? "day" : "days"} left.
           </p>
         )}
@@ -163,7 +165,7 @@ export function PlanHero({
       <div className="min-w-0 p-3 md:p-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2 px-1">
           <h2 className="text-sm font-semibold md:text-base">Burn-up · packed vs forecast pace</h2>
-          <span className="text-xs text-muted-foreground">t, cumulative</span>
+          <span className="text-xs text-muted-foreground">{m.axis}, cumulative</span>
         </div>
         <div className="mt-1 h-[200px] w-full md:h-[240px]" data-testid="plan-chart">
           <ResponsiveContainer width="100%" height="100%">
@@ -210,14 +212,14 @@ export function PlanHero({
                     <div className="rounded-lg border border-border bg-popover px-3 py-2 text-xs shadow-card">
                       <p className="font-semibold">{shortDay(row.day)}</p>
                       {row.cum !== null && (
-                        <p className="tabular-nums">Packed so far: {tons(row.cum * 1000)} t</p>
+                        <p className="tabular-nums">Packed so far: {m.big(row.cum * 1000)}</p>
                       )}
                       <p className="tabular-nums text-muted-foreground">
-                        Forecast pace: {tons(row.pace * 1000)} t
+                        Forecast pace: {m.big(row.pace * 1000)}
                       </p>
                       {row.cum === null && row.proj !== null && (
                         <p className="tabular-nums text-muted-foreground">
-                          At this rate: {tons(row.proj * 1000)} t
+                          At this rate: {m.big(row.proj * 1000)}
                         </p>
                       )}
                     </div>
@@ -263,7 +265,7 @@ export function PlanHero({
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-xs text-muted-foreground">
           <LegendKey style="solid">Packed</LegendKey>
-          <LegendKey style="dashed">{`Forecast pace (${tons(paceDay)} t a working day)`}</LegendKey>
+          <LegendKey style="dashed">{`Forecast pace (${m.big(paceDay)} a working day)`}</LegendKey>
           <LegendKey style="dotted">At this rate</LegendKey>
           <span className="inline-flex items-center gap-1.5">
             <i
@@ -275,7 +277,7 @@ export function PlanHero({
         </div>
         <p className="mt-1.5 px-1 text-[11px] text-muted-foreground">
           Packed = local packing less the B2B orders packed as local
-          {ad.b2bLocalKg > 0 ? ` (${tons(ad.b2bLocalKg)} t)` : ""}, like the FG workbook. Export is
+          {ad.b2bLocalKg > 0 ? ` (${m.big(ad.b2bLocalKg)})` : ""}, like the FG workbook. Export is
           shown apart.
           {closedNote
             ? ""
@@ -392,6 +394,7 @@ export function LineBullets({
   selected: string;
   onPick: (lineId: string) => void;
 }) {
+  const m = useMeasure();
   const lines = ad.lines.filter((l) => l.forecastKg > 0 || l.packedKg > 0);
   if (lines.length === 0) return null;
   const max =
@@ -477,8 +480,8 @@ export function LineBullets({
                   )}
                 </span>
                 <span className="grid grid-cols-4 gap-2 text-xs">
-                  <Stat label="Forecast" value={`${tons(l.forecastKg)} t`} />
-                  <Stat label="Packed" value={`${tons(l.packedKg)} t`} />
+                  <Stat label="Forecast" value={m.big(l.forecastKg)} />
+                  <Stat label="Packed" value={m.big(l.packedKg)} />
                   <Stat
                     label="Month end"
                     value={
@@ -486,7 +489,7 @@ export function LineBullets({
                         ? "—"
                         : l.forecastKg > 0
                           ? pctFmt(l.projectionKg / l.forecastKg)
-                          : `${tons(l.projectionKg)} t`
+                          : m.big(l.projectionKg)
                     }
                     tone={
                       l.projectionKg !== null && l.forecastKg > 0
@@ -499,9 +502,7 @@ export function LineBullets({
                   <Stat
                     label="Need / day"
                     value={
-                      l.neededPerDay !== null && l.neededPerDay > 0
-                        ? `${tons(l.neededPerDay)} t`
-                        : "—"
+                      l.neededPerDay !== null && l.neededPerDay > 0 ? m.big(l.neededPerDay) : "—"
                     }
                     tone={l.neededPerDay !== null && l.neededPerDay > 0 ? "bad" : undefined}
                   />

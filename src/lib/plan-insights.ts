@@ -6,7 +6,8 @@
 //   Calendar       packing on Fridays (off days: extra, not in the pace)
 import type { Adherence } from "@/lib/plan-adherence";
 import type { OrderGroup } from "@/lib/orders";
-import { dayNum, monthShort, pctFmt, shortDay, tons } from "@/components/plan/format";
+import { dayNum, monthShort, pctFmt, shortDay } from "@/components/plan/format";
+import { KG, type Measure } from "@/components/plan/measure";
 
 export interface Insight {
   kind: "behind" | "over" | "order" | "calendar";
@@ -17,6 +18,7 @@ export function buildInsights(
   ad: Adherence,
   groups: OrderGroup[],
   lineName: (id: string | null) => string,
+  m: Measure = KG,
 ): Insight[] {
   const out: Insight[] = [];
   const withFc = ad.lines.filter((l) => l.forecastKg > 0 && l.achieved !== null);
@@ -30,12 +32,12 @@ export function buildInsights(
       kind: "behind",
       title:
         behind.neededPerDay !== null
-          ? `${lineName(behind.lineId)} needs ${tons(behind.neededPerDay)} t a day`
+          ? `${lineName(behind.lineId)} needs ${m.big(behind.neededPerDay)} a day`
           : `${lineName(behind.lineId)} at ${pctFmt(behind.achieved ?? 0)}`,
       body:
-        `${pctFmt(behind.achieved ?? 0)} done vs ${pctFmt(ad.share)} expected. ${tons(left)} t left` +
+        `${pctFmt(behind.achieved ?? 0)} done vs ${pctFmt(ad.share)} expected. ${m.big(left)} left` +
         (ad.daysLeft > 0
-          ? ` in ${ad.daysLeft} working ${ad.daysLeft === 1 ? "day" : "days"}; it runs ${tons(rate)} t a day` +
+          ? ` in ${ad.daysLeft} working ${ad.daysLeft === 1 ? "day" : "days"}; it runs ${m.big(rate)} a day` +
             (behind.projectionKg !== null
               ? ` → ends near ${pctFmt(behind.projectionKg / behind.forecastKg)}.`
               : ".")
@@ -50,7 +52,7 @@ export function buildInsights(
       kind: "over",
       title: `${lineName(over.lineId)} already ${pctFmt(over.achieved ?? 0)}`,
       body:
-        `${tons(over.packedKg - over.forecastKg)} t above the month's forecast` +
+        `${m.big(over.packedKg - over.forecastKg)} above the month's forecast` +
         (over.projectionKg !== null
           ? `; heading for ${pctFmt(over.projectionKg / over.forecastKg)}.`
           : ".") +
@@ -64,7 +66,7 @@ export function buildInsights(
     const notStarted = risk.lines.filter((l) => l.status === "notstarted").length;
     out.push({
       kind: "order",
-      title: `${risk.client ?? "No client"} · ${tons(risk.qtyKg - risk.producedKg)} t, ${pctFmt(risk.pct)} packed`,
+      title: `${risk.client ?? "No client"} · ${m.big(risk.qtyKg - risk.producedKg)}, ${pctFmt(risk.pct)} packed`,
       body:
         `${risk.orderCode ?? "No order code"} · ${notStarted} of ${risk.lines.length} lines not started` +
         (risk.shipBy ? ` · ship-by ${shortDay(risk.shipBy)} passed ${risk.lateDays} d ago.` : "."),
@@ -76,7 +78,7 @@ export function buildInsights(
       .map((d) => dayNum(d.day));
     out.push({
       kind: "calendar",
-      title: `${tons(ad.fridayKg)} t packed on Fridays`,
+      title: `${m.big(ad.fridayKg)} packed on Fridays`,
       body: `${fris.join(", ")} ${monthShort(ad.daily[0].day)} ${fris.length === 1 ? "is an off day" : "are off days"} in the plan, so it counts as extra, not as days the forecast expected.`,
     });
   }
