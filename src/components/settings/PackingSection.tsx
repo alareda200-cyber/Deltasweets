@@ -21,6 +21,8 @@ import {
   type Sku,
 } from "@/lib/packing";
 import { kgPerUnitFromName } from "@/lib/sku-weight";
+import { manualPacksQuery, packingTubesQuery } from "@/lib/pack-master";
+import { CapacityCards } from "./CapacityCards";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -46,6 +48,7 @@ export function PackingSection({ lines, qc }: { lines: ProductionLine[]; qc: QC 
       <SectionHeader id="packing" />
       <MachinesCard lines={lines} qc={qc} />
       <SkusCard lines={lines} qc={qc} />
+      <CapacityCards lines={lines} qc={qc} />
     </div>
   );
 }
@@ -272,6 +275,16 @@ function SkusCard({ lines, qc }: { lines: ProductionLine[]; qc: QC }) {
   const lineName = (id: string | null) =>
     id ? (lines.find((l) => l.id === id)?.name ?? "—") : "—";
   const missing = skus.filter((s) => s.kg_per_unit == null).length;
+  const { data: tubeList = [] } = useQuery(packingTubesQuery);
+  const { data: packList = [] } = useQuery(manualPacksQuery);
+  const packLabel = (s: Sku) => {
+    if (s.pack_route === "manual")
+      return `Manual · ${packList.find((p) => p.id === s.manual_pack_id)?.name ?? "no crew"}`;
+    if (s.pack_route !== "machine") return "";
+    const t = tubeList.find((x) => x.id === s.tube_id);
+    const tw = s.twist ? `Twist ×${s.twist === "mix" ? 3 : 1}` : "";
+    return [tw, t ? `Tube ${t.code}` : tw ? "" : "no tube"].filter(Boolean).join(" → ");
+  };
 
   const shown = useMemo(() => {
     const q = find.trim().toLowerCase();
@@ -588,6 +601,7 @@ function SkusCard({ lines, qc }: { lines: ProductionLine[]; qc: QC }) {
                     <span className="min-w-0 truncate text-xs text-muted-foreground">
                       {lineName(s.line_id)}
                       {s.unit ? ` · ${s.unit}` : ""}
+                      {packLabel(s) ? ` · ${packLabel(s)}` : ""}
                     </span>
                     {!s.is_active && <InactiveChip />}
                     <span className="ml-auto flex shrink-0 items-center sm:hidden">
@@ -751,6 +765,15 @@ function SkuForm({
   const [kg, setKg] = useState(sku?.kg_per_unit == null ? "" : String(sku.kg_per_unit));
   const [active, setActive] = useState(sku?.is_active ?? true);
   const fromName = kgPerUnitFromName(name, unit);
+  // How it is packed (Plan adherence › Utilization).
+  const { data: tubes = [] } = useQuery(packingTubesQuery);
+  const { data: packs = [] } = useQuery(manualPacksQuery);
+  const [route, setRoute] = useState<string>(sku?.pack_route ?? "");
+  const [tubeId, setTubeId] = useState(sku?.tube_id ?? "");
+  const [twist, setTwist] = useState<string>(sku?.twist ?? "");
+  const [bags, setBags] = useState(sku?.bags_per_carton == null ? "" : String(sku.bags_per_carton));
+  const [bagG, setBagG] = useState(sku?.bag_g == null ? "" : String(sku.bag_g));
+  const [packId, setPackId] = useState(sku?.manual_pack_id ?? "");
 
   async function save() {
     const c = code.trim();
@@ -758,11 +781,22 @@ function SkuForm({
     if (!sku && skus.some((s) => s.code === c)) return toast.error(`${c} is already in the list.`);
     const k = kg.trim() === "" ? fromName : Number(kg);
     if (k !== null && !(k > 0)) return toast.error("kg per unit must be more than 0.");
+    const numOrNull = (v: string) => (v.trim() === "" ? null : Number(v));
+    const b = numOrNull(bags);
+    const g = numOrNull(bagG);
+    if ((b !== null && !(b > 0)) || (g !== null && !(g > 0)))
+      return toast.error("Bags per carton and bag weight must be more than 0.");
     const row = {
       name: name.trim().replace(/\s+/g, " "),
       unit: unit.trim() || null,
       line_id: lineId || null,
       kg_per_unit: k,
+      pack_route: (route || null) as "machine" | "manual" | null,
+      tube_id: route === "machine" ? tubeId || null : null,
+      twist: route === "machine" ? ((twist || null) as "mix" | "single" | null) : null,
+      bags_per_carton: b,
+      bag_g: g,
+      manual_pack_id: route === "manual" ? packId || null : null,
     };
     const { error } = sku
       ? await supabase
@@ -828,6 +862,75 @@ function SkuForm({
           fromName !== null ? `From the name: ${kgFmt(fromName)} kg` : "The name doesn't say it"
         }
       />
+      <div className="space-y-1.5">
+        <Label htmlFor={sku ? "sku-edit-route" : "sku-route"}>Packed on</Label>
+        <select
+          id={sku ? "sku-edit-route" : "sku-route"}
+          className={selectCls}
+          value={route}
+          onChange={(e) => setRoute(e.target.value)}
+        >
+          <option value="">— not packed here</option>
+          <option value="machine">Machine</option>
+          <option value="manual">Manual (crew)</option>
+        </select>
+      </div>
+      {route === "machine" && (
+        <>
+          <div className="space-y-1.5">
+            <Label htmlFor={sku ? "sku-edit-twist" : "sku-twist"}>Twist (Pectin)</Label>
+            <select
+              id={sku ? "sku-edit-twist" : "sku-twist"}
+              className={selectCls}
+              value={twist}
+              onChange={(e) => setTwist(e.target.value)}
+            >
+              <option value="">No Twist</option>
+              <option value="mix">Twist ×3 (mix: all three)</option>
+              <option value="single">Twist ×1 (one flavour)</option>
+            </select>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor={sku ? "sku-edit-tube" : "sku-tube"}>
+              {twist ? "Then bagged on tube" : "Rovema tube"}
+            </Label>
+            <select
+              id={sku ? "sku-edit-tube" : "sku-tube"}
+              className={selectCls}
+              value={tubeId}
+              onChange={(e) => setTubeId(e.target.value)}
+            >
+              <option value="">{twist ? "Not bagged on a Rovema" : "—"}</option>
+              {tubes.map((t) => (
+                <option key={t.id} value={t.id}>
+                  Tube {t.code}
+                  {t.pack_group === "offload" ? " (offload)" : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+          <TextField label="Bags per carton" value={bags} onChange={setBags} />
+          <TextField label="Bag weight (g)" value={bagG} onChange={setBagG} />
+        </>
+      )}
+      {route === "manual" && (
+        <div className="space-y-1.5">
+          <Label htmlFor={sku ? "sku-edit-pack" : "sku-pack"}>Manual crew</Label>
+          <select
+            id={sku ? "sku-edit-pack" : "sku-pack"}
+            className={selectCls}
+            value={packId}
+            onChange={(e) => setPackId(e.target.value)}
+          >
+            <option value="">—</option>
+            {packs.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       <div className="flex flex-wrap items-end gap-2">
         {sku && (
           <label className="mr-2 flex h-11 items-center gap-2 text-sm md:h-9">

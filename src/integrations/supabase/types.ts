@@ -696,6 +696,150 @@ export type Database = {
         }
         Relationships: []
       }
+      packing_tubes: {
+        Row: {
+          code: string
+          company_id: string
+          created_at: string
+          id: string
+          note: string | null
+          pack_group: string
+          sort_order: number
+          speed_per_min: number
+          tube_count: number
+        }
+        Insert: {
+          code: string
+          company_id?: string
+          created_at?: string
+          id?: string
+          note?: string | null
+          pack_group?: string
+          sort_order?: number
+          speed_per_min: number
+          tube_count?: number
+        }
+        Update: {
+          code?: string
+          company_id?: string
+          created_at?: string
+          id?: string
+          note?: string | null
+          pack_group?: string
+          sort_order?: number
+          speed_per_min?: number
+          tube_count?: number
+        }
+        Relationships: []
+      }
+      manual_packs: {
+        Row: {
+          cartons_per_min: number
+          company_id: string
+          created_at: string
+          crew_size: number
+          id: string
+          max_crews: number | null
+          name: string
+          note: string | null
+          sort_order: number
+          units_per_carton: number | null
+        }
+        Insert: {
+          cartons_per_min: number
+          company_id?: string
+          created_at?: string
+          crew_size: number
+          id?: string
+          max_crews?: number | null
+          name: string
+          note?: string | null
+          sort_order?: number
+          units_per_carton?: number | null
+        }
+        Update: {
+          cartons_per_min?: number
+          company_id?: string
+          created_at?: string
+          crew_size?: number
+          id?: string
+          max_crews?: number | null
+          name?: string
+          note?: string | null
+          sort_order?: number
+          units_per_carton?: number | null
+        }
+        Relationships: []
+      }
+      line_components: {
+        Row: {
+          capacity: number | null
+          created_at: string
+          id: string
+          line_id: string
+          name: string
+          note: string | null
+          sort_order: number
+          unit: string | null
+        }
+        Insert: {
+          capacity?: number | null
+          created_at?: string
+          id?: string
+          line_id: string
+          name: string
+          note?: string | null
+          sort_order?: number
+          unit?: string | null
+        }
+        Update: {
+          capacity?: number | null
+          created_at?: string
+          id?: string
+          line_id?: string
+          name?: string
+          note?: string | null
+          sort_order?: number
+          unit?: string | null
+        }
+        Relationships: []
+      }
+      manpower_plan: {
+        Row: {
+          area: string
+          can_move: boolean | null
+          company_id: string
+          created_at: string
+          id: string
+          note: string | null
+          shift: string
+          sort_order: number
+          workers: number | null
+        }
+        Insert: {
+          area: string
+          can_move?: boolean | null
+          company_id?: string
+          created_at?: string
+          id?: string
+          note?: string | null
+          shift: string
+          sort_order?: number
+          workers?: number | null
+        }
+        Update: {
+          area?: string
+          can_move?: boolean | null
+          company_id?: string
+          created_at?: string
+          id?: string
+          note?: string | null
+          shift?: string
+          sort_order?: number
+          workers?: number | null
+        }
+        Relationships: []
+      }
       packing_machines: {
         Row: {
           count_unit: string
@@ -706,6 +850,9 @@ export type Database = {
           name: string
           sort_order: number
           speed_per_min: number
+          pack_group: string | null
+          actual_pct: number | null
+          shifts_per_day: number
         }
         Insert: {
           count_unit?: string
@@ -716,6 +863,9 @@ export type Database = {
           name: string
           sort_order?: number
           speed_per_min: number
+          pack_group?: string | null
+          actual_pct?: number | null
+          shifts_per_day?: number
         }
         Update: {
           count_unit?: string
@@ -726,6 +876,9 @@ export type Database = {
           name?: string
           sort_order?: number
           speed_per_min?: number
+          pack_group?: string | null
+          actual_pct?: number | null
+          shifts_per_day?: number
         }
         Relationships: []
       }
@@ -740,6 +893,12 @@ export type Database = {
           line_id: string | null
           name: string
           unit: string | null
+          pack_route: string | null
+          tube_id: string | null
+          twist: string | null
+          bag_g: number | null
+          bags_per_carton: number | null
+          manual_pack_id: string | null
         }
         Insert: {
           code: string
@@ -751,6 +910,12 @@ export type Database = {
           line_id?: string | null
           name?: string
           unit?: string | null
+          pack_route?: string | null
+          tube_id?: string | null
+          twist?: string | null
+          bag_g?: number | null
+          bags_per_carton?: number | null
+          manual_pack_id?: string | null
         }
         Update: {
           code?: string
@@ -762,6 +927,12 @@ export type Database = {
           line_id?: string | null
           name?: string
           unit?: string | null
+          pack_route?: string | null
+          tube_id?: string | null
+          twist?: string | null
+          bag_g?: number | null
+          bags_per_carton?: number | null
+          manual_pack_id?: string | null
         }
         Relationships: []
       }

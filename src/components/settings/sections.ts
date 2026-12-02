@@ -77,8 +77,9 @@ export const SECTION_META: Record<SectionId, SectionMeta> = {
     group: "Production setup",
     title: "Packing",
     description:
-      "Packing machines and their ideal speed, and the SKU list with kg per unit. The monthly forecast is on the Plan adherence page.",
-    keywords: "packing oee machine rovema twist sku carton speed weight",
+      "Packing machines and their ideal speed, the SKU list with kg per unit and how each SKU is packed (tube, Twist or crew), Rovema tubes, manual crews, and references (line components, manpower) for Plan adherence › Utilization.",
+    keywords:
+      "packing oee machine rovema twist sku carton speed weight tube crew utilization capacity manpower twist rovema",
   },
   technicians: {
     group: "Maintenance lists",

@@ -15,7 +15,15 @@ export interface PackingMachine {
   is_active: boolean;
   /** What it counts: Rovema bags, Twist pieces (20261023120000). */
   count_unit: CountUnit;
+  /** Capacity (20261202120000): rovema (tube-limited), offload (never a
+   *  bottleneck, e.g. Rovema 5) or twist; null = not in the capacity sums. */
+  pack_group?: PackGroup | null;
+  /** Share of its set speed it really runs at, % (from the machine sheets). */
+  actual_pct?: number | null;
+  shifts_per_day?: number;
 }
+
+export type PackGroup = "rovema" | "offload" | "twist";
 
 export type CountUnit = "bags" | "pieces";
 /** "bags" / "pieces", or "bag" / "piece" for one. */
@@ -32,6 +40,15 @@ export interface Sku {
   line_id: string | null;
   kg_per_unit: number | null;
   is_active: boolean;
+  /** How it is packed (20261202120000_capacity_master). */
+  pack_route?: "machine" | "manual" | null;
+  /** Rovema forming tube (for Twist SKUs: the tube the wrapped pieces are bagged on). */
+  tube_id?: string | null;
+  /** Pectin on the Twists: mix = all three at once, single = one. */
+  twist?: "mix" | "single" | null;
+  bag_g?: number | null;
+  bags_per_carton?: number | null;
+  manual_pack_id?: string | null;
 }
 
 /** One packing machine on a daily entry, as the form holds it. */
@@ -56,7 +73,11 @@ export const packingMachinesQuery = queryOptions({
       speed_per_min: Number(m.speed_per_min),
       // Before the migration the column isn't there: every machine counts bags.
       count_unit: (m as { count_unit?: string }).count_unit === "pieces" ? "pieces" : "bags",
-    }));
+      actual_pct:
+        (m as { actual_pct?: unknown }).actual_pct == null
+          ? null
+          : Number((m as { actual_pct?: unknown }).actual_pct),
+    })) as PackingMachine[];
   },
 });
 
@@ -67,6 +88,8 @@ export const skusQuery = queryOptions({
     return (rows as Sku[]).map((s) => ({
       ...s,
       kg_per_unit: s.kg_per_unit == null ? null : Number(s.kg_per_unit),
+      bag_g: s.bag_g == null ? null : Number(s.bag_g),
+      bags_per_carton: s.bags_per_carton == null ? null : Number(s.bags_per_carton),
     }));
   },
 });

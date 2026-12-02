@@ -66,6 +66,11 @@ import { closedDays, monthlyTons, planAdherence } from "@/lib/plan-adherence";
 import { groupOrders } from "@/lib/orders";
 import { inCartons, type OtherUnitRow, type PlanUnit } from "@/lib/plan-unit";
 import { KG, MeasureContext, measureOf } from "@/components/plan/measure";
+import { PlanUtilization, UtilizationBanner } from "@/components/plan/PlanUtilization";
+import { utilization, bottleneckOf } from "@/lib/utilization";
+import { manualPacksQuery, packingTubesQuery } from "@/lib/pack-master";
+import { packingMachinesQuery } from "@/lib/packing";
+import { lineCapacitiesQuery } from "@/lib/capacity";
 
 const UNIT_KEY = "ds-plan-unit";
 function storedUnit(): PlanUnit {
@@ -76,7 +81,7 @@ function storedUnit(): PlanUnit {
   }
 }
 
-const VIEWS = ["forecast", "daily", "monthly", "orders"] as const;
+const VIEWS = ["forecast", "daily", "monthly", "orders", "util"] as const;
 type View = (typeof VIEWS)[number];
 
 interface Search {
@@ -228,6 +233,32 @@ function PlanAdherencePage() {
     () => monthlyTons({ months, packed: view_.packed, closed, today }),
     [view_.packed, closed, today, month], // eslint-disable-line react-hooks/exhaustive-deps
   );
+  // Utilization (src/lib/utilization.ts): always on the data as it is (kg),
+  // whatever the kg / Cartons switch shows.
+  const { data: tubes = [] } = useQuery(packingTubesQuery);
+  const { data: packs = [] } = useQuery(manualPacksQuery);
+  const { data: machines = [] } = useQuery(packingMachinesQuery);
+  const { data: capacities = [] } = useQuery(lineCapacitiesQuery);
+  const util = useMemo(
+    () =>
+      forecastsQ.data
+        ? utilization({
+            month,
+            forecasts: forecastsQ.data,
+            orders: ordersQ.data ?? [],
+            skus,
+            tubes,
+            packs,
+            machines,
+            capacities,
+            closed,
+          })
+        : null,
+    [month, forecastsQ.data, ordersQ.data, skus, tubes, packs, machines, capacities, closed],
+  );
+  const utilOver = util
+    ? util.lines.filter((l) => (bottleneckOf(util, l.lineId, true)?.util ?? 0) > 1).length
+    : 0;
   const monthHasClosedDays = [...closedDays(closed)].some((d) => d >= monthStart && d <= monthEnd);
   const lateCount = groups.filter((g) => g.state === "late").length;
 
@@ -308,6 +339,16 @@ function PlanAdherencePage() {
       chip: lateCount > 0 ? `${lateCount} late` : groups.length ? String(groups.length) : undefined,
       chipTone: lateCount > 0 ? "late" : undefined,
     },
+    ...(util?.configured
+      ? [
+          {
+            key: "util" as View,
+            label: "Utilization",
+            chip: utilOver > 0 ? `${utilOver} over` : undefined,
+            chipTone: utilOver > 0 ? "late" : undefined,
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -531,6 +572,11 @@ function PlanAdherencePage() {
             </div>
           ) : (
             <>
+              <UtilizationBanner
+                u={util}
+                lineName={lineName}
+                onOpen={view === "util" ? undefined : () => setView("util")}
+              />
               <PlanHero ad={ad} groups={groups} closedNote={monthHasClosedDays} />
               <OtherUnits rows={view_.other} lineName={lineName} />
               <InsightCards items={insights} />
@@ -616,6 +662,7 @@ function PlanAdherencePage() {
               {view === "orders" && (
                 <PlanOrders groups={groups} skus={skus} monthLabel={monthLabel(month)} />
               )}
+              {view === "util" && util && <PlanUtilization u={util} lineName={lineName} />}
               <MeasureContext.Provider value={KG}>
                 <DataHealth
                   ad={adKg}
