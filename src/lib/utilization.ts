@@ -55,6 +55,28 @@ export interface Resource {
   /** manual only */
   crewsPerShift?: number;
   workersPerShift?: number;
+  /** Units running side by side in `available` (tubes in use, machines, crews). */
+  parallel: number;
+  /** The most that could run side by side (a tube size: the Rovemas); null = no limit known. */
+  maxParallel: number | null;
+  /** The pace lever that moves it in the what-if. */
+  paceGroup: "rovema" | "twist" | null;
+  /** The planned SKUs behind its hours, biggest first. */
+  drivers: Driver[];
+}
+
+export interface Driver {
+  code: string;
+  name: string;
+  cartons: number;
+  hours: number;
+}
+
+export interface MachinePace {
+  group: "rovema" | "twist";
+  name: string;
+  /** Share of its speed it really runs at, 0–1. */
+  pace: number;
 }
 
 export interface LineLoad {
@@ -85,7 +107,11 @@ export interface Issue {
 export interface Utilization {
   month: string;
   workingDays: number;
+  /** Fridays in the month not closed — what the what-if can add. */
+  fridays: number;
   shifts: number;
+  /** Each machine's real pace (from Settings › Packing), for the suggestions. */
+  machinePaces: MachinePace[];
   lines: LineLoad[];
   resources: Resource[];
   issues: Issue[];
@@ -110,6 +136,7 @@ export function utilization(args: {
   const off = closedDays(args.closed);
   const all = monthDays(args.month);
   const days = all.filter((d) => !off.has(d) && !isFriday(d)).length;
+  const fridays = all.filter((d) => !off.has(d) && isFriday(d)).length;
   const monthEnd = all[all.length - 1];
   const skuBy = new Map(args.skus.map((s) => [s.code, s]));
   const tubeBy = new Map(args.tubes.map((t) => [t.id, t]));
@@ -146,17 +173,16 @@ export function utilization(args: {
     if (!r) res.set(key, (r = init()));
     return r;
   };
-  const touch = (
-    r: Resource,
-    lineId: string | null,
-    cartons: number,
-    units: number,
-    hours: number,
-  ) => {
+  const touch = (r: Resource, s: Sku, cartons: number, units: number, hours: number) => {
     r.hours += hours;
     r.cartons += cartons;
     r.units += units;
-    if (lineId && !r.lineIds.includes(lineId)) r.lineIds.push(lineId);
+    if (s.line_id && !r.lineIds.includes(s.line_id)) r.lineIds.push(s.line_id);
+    const d = r.drivers.find((x) => x.code === s.code);
+    if (d) {
+      d.cartons += cartons;
+      d.hours += hours;
+    } else r.drivers.push({ code: s.code, name: s.name, cartons, hours });
   };
   const blank = (
     key: string,
@@ -178,6 +204,10 @@ export function utilization(args: {
     units: 0,
     unitWord,
     detail,
+    parallel: 1,
+    maxParallel: null,
+    paceGroup: null,
+    drivers: [],
   });
   const tubeBags = (s: Sku, q: number, issue: (r: IssueReason) => void) => {
     const t = s.tube_id ? tubeBy.get(s.tube_id) : undefined;
@@ -199,7 +229,7 @@ export function utilization(args: {
           : `${t.tube_count} tube${t.tube_count === 1 ? "" : "s"} · ${t.speed_per_min}/min`,
       ),
     );
-    touch(r, s.line_id, q, bags, bags / t.speed_per_min / 60);
+    touch(r, s, q, bags, bags / t.speed_per_min / 60);
     return true;
   };
 
@@ -229,7 +259,7 @@ export function utilization(args: {
           `crew ${p.crew_size} · ${p.cartons_per_min} ctn/min`,
         ),
       );
-      touch(r, s.line_id, q, q, q / p.cartons_per_min / 60);
+      touch(r, s, q, q, q / p.cartons_per_min / 60);
       continue;
     }
     if (s.pack_route !== "machine") {
@@ -252,7 +282,7 @@ export function utilization(args: {
               `${twists.length} machines together · ${speed}/min · ${TWIST_PIECE_G} g a piece`,
             ),
           );
-          touch(r, s.line_id, q, pcs, pcs / speed / 60);
+          touch(r, s, q, pcs, pcs / speed / 60);
         }
       }
       tubeBags(s, q, issue); // bagged after the Twist, if it has a tube
@@ -269,16 +299,22 @@ export function utilization(args: {
   for (const r of res.values()) {
     if (r.kind === "tube") {
       const t = tubeBy.get(r.key.slice(5))!;
-      r.available = Math.min(t.tube_count, rovemas.length || t.tube_count) * H(shifts);
+      r.parallel = Math.min(t.tube_count, rovemas.length || t.tube_count);
+      r.maxParallel = rovemas.length || null;
+      r.available = r.parallel * H(shifts);
       r.pace = rovemaPace;
+      r.paceGroup = "rovema";
       rovemaHours += r.hours;
       r.lineIds.forEach((l) => rovemaLines.add(l));
     } else if (r.kind === "twist") {
       r.available = H(twists.length ? shiftsOf(twists) : 3);
       r.pace = paceOf(twists);
+      r.paceGroup = "twist";
     } else if (r.kind === "manual") {
       const p = packBy.get(r.key.slice(7))!;
       r.available = p.max_crews != null ? p.max_crews * H(3) : null;
+      r.parallel = p.max_crews ?? 1;
+      r.maxParallel = p.max_crews;
       r.crewsPerShift = days > 0 ? r.hours / H(3) : 0;
       r.workersPerShift = Math.ceil(r.crewsPerShift - 1e-9) * p.crew_size;
     }
@@ -296,6 +332,13 @@ export function utilization(args: {
       available: rovemas.length * H(shifts),
       pace: rovemaPace,
       lineIds: [...rovemaLines],
+      cartons: [...res.values()]
+        .filter((r) => r.kind === "tube")
+        .reduce((n, r) => n + r.cartons, 0),
+      parallel: rovemas.length,
+      maxParallel: rovemas.length,
+      paceGroup: "rovema",
+      drivers: [...res.values()].filter((r) => r.kind === "tube").flatMap((r) => r.drivers),
     });
   }
   for (const r of res.values()) {
@@ -317,9 +360,19 @@ export function utilization(args: {
     return { lineId, planKg: kg, capacityKg: capKg, util: capKg ? kg / capKg : null };
   });
 
+  for (const r of res.values()) r.drivers.sort((a, b) => b.hours - a.hours);
+  const machinePaces: MachinePace[] = [
+    ...rovemas.map((m) => ({ m, group: "rovema" as const })),
+    ...twists.map((m) => ({ m, group: "twist" as const })),
+  ]
+    .filter(({ m }) => m.actual_pct != null)
+    .map(({ m, group }) => ({ group, name: m.name, pace: m.actual_pct! / 100 }));
+
   return {
     month: args.month,
     workingDays: days,
+    fridays,
+    machinePaces,
     shifts,
     lines: lines.sort((a, b) => b.planKg - a.planKg),
     resources: [...res.values()].sort(
