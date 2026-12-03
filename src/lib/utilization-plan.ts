@@ -1,15 +1,21 @@
-// Plan adherence › Utilization v3 (mockup "Utilization v3", Ala approved 3 Dec
-// 2026): how much the month can take, a what-if on the levers, and the
-// suggested actions — all worked out from `utilization()` with no new data.
+// Plan adherence › Utilization (mockups "Utilization v3" and "Utilization ops
+// audit", Ala approved 3 Dec 2026): how much the month can take, the scenario
+// planner and the suggested actions — all worked out from `utilization()` with
+// no new data.
 //
-// Every number here is at the pace the machines really run ("Actual pace").
-//   ceiling   = what a resource could pack at the 85% target:
-//               cartons × 85% ÷ today's load (the plan's own mix).
-//   what-if   = the same hours against changed availability:
+// Every number here is at the pace the machines really run.
+//   load      = hours needed ÷ pace ÷ hours available; the line's bottleneck
+//               is its highest load (making or any packing step it uses).
+//   per day   = what the plan needs each working day against what the step
+//               can do at the 85% target (15% is kept for faults and
+//               changeovers): cartons for tubes, Twists and crews, machine-
+//               hours for the Rovemas together (their SKUs differ in size),
+//               tonnes for making.
+//   scenario  = the same hours against changed availability:
 //               available ∝ units side by side × (working days + Fridays),
-//               and ÷ the pace set on the lever instead of today's.
-//   actions   = per resource over 85%: cap it, raise the pace, add a tube,
-//               crews, Fridays, and the spare tubes to move the mix to.
+//               ÷ the pace set in the scenario instead of today's.
+//   manual    = with no crew limit set, judged against one crew a shift and
+//               shown as an assumption.
 
 import { UTIL_TARGET, type Driver, type Resource, type Utilization } from "@/lib/utilization";
 
@@ -25,6 +31,8 @@ export interface Levers {
 
 export const NO_CHANGE: Levers = { fridays: 0, rovemaPace: null, twistPace: null, parallel: {} };
 
+export type PerDayUnit = "ctn" | "t" | "mh";
+
 export interface Load {
   key: string;
   label: string;
@@ -32,6 +40,12 @@ export interface Load {
   kind: Resource["kind"] | "making";
   lineIds: string[];
   util: number | null;
+  /** What the plan needs each working day, and what the step can do at 85%. */
+  need: number | null;
+  can: number | null;
+  unit: PerDayUnit;
+  /** Manual with no crew limit: the crews a shift it is judged against. */
+  assumedCrews: number | null;
 }
 
 const paceFor = (r: Resource, lv: Levers) =>
@@ -41,53 +55,91 @@ const paceFor = (r: Resource, lv: Levers) =>
       ? (lv.twistPace ?? r.pace)
       : r.pace;
 
-/** One resource's load at actual pace under the levers. */
-export function loadOf(u: Utilization, r: Resource, lv: Levers): number | null {
-  const days = u.workingDays;
-  if (days <= 0) return null;
+const availFor = (u: Utilization, r: Resource) =>
   // manual with no crew limit is judged against one crew on every shift
-  const avail = r.available ?? (r.kind === "manual" ? 24 * days : null);
-  if (avail == null || avail <= 0) return null;
+  r.available ?? (r.kind === "manual" ? 24 * u.workingDays : null);
+
+/** Hours available to one resource in the month under the levers. */
+function availUnder(u: Utilization, r: Resource, lv: Levers): number | null {
+  const days = u.workingDays;
+  const avail = availFor(u, r);
+  if (days <= 0 || avail == null || avail <= 0) return null;
   const perUnitDay = avail / Math.max(1, r.parallel) / days;
   const units = lv.parallel[r.key] ?? r.parallel;
-  const a = Math.max(1, units) * perUnitDay * (days + lv.fridays);
-  return r.hours / Math.max(0.05, paceFor(r, lv)) / a;
+  return Math.max(1, units) * perUnitDay * (days + lv.fridays);
+}
+
+/** One resource's load at actual pace under the levers. */
+export function loadOf(u: Utilization, r: Resource, lv: Levers): number | null {
+  const a = availUnder(u, r, lv);
+  return a == null ? null : r.hours / Math.max(0.05, paceFor(r, lv)) / a;
 }
 
 /** Every counted step (lines' making, packing resources) under the levers. */
 export function loads(u: Utilization, lv: Levers): Load[] {
-  const k = u.workingDays / Math.max(1, u.workingDays + lv.fridays);
+  const days = u.workingDays;
+  const dd = Math.max(1, days + lv.fridays);
   const out: Load[] = u.lines.map((l) => ({
     key: `making:${l.lineId}`,
     label: "Making",
     kind: "making",
     lineIds: [l.lineId],
-    util: l.util == null ? null : l.util * k,
+    util: l.util == null ? null : (l.util * days) / dd,
+    need: l.planKg / 1000 / dd,
+    can: l.capacityKg == null || days <= 0 ? null : (l.capacityKg / days / 1000) * UTIL_TARGET,
+    unit: "t",
+    assumedCrews: null,
   }));
-  for (const r of u.resources)
-    if (r.kind !== "offload")
-      out.push({
-        key: r.key,
-        label: r.label,
-        kind: r.kind,
-        lineIds: r.lineIds,
-        util: loadOf(u, r, lv),
-      });
+  for (const r of u.resources) {
+    if (r.kind === "offload") continue;
+    const util = loadOf(u, r, lv);
+    const a = availUnder(u, r, lv);
+    const pace = Math.max(0.05, paceFor(r, lv));
+    const rovema = r.kind === "rovema";
+    out.push({
+      key: r.key,
+      label: r.label,
+      kind: r.kind,
+      lineIds: r.lineIds,
+      util,
+      need: rovema ? r.hours / pace / dd : r.cartons / dd,
+      can: rovema
+        ? a == null
+          ? null
+          : (a / dd) * UTIL_TARGET
+        : util
+          ? ((r.cartons / dd) * UTIL_TARGET) / util
+          : null,
+      unit: rovema ? "mh" : "ctn",
+      assumedCrews:
+        r.kind === "manual" && r.available == null ? (lv.parallel[r.key] ?? r.parallel) : null,
+    });
+  }
   return out;
 }
 
 export const worstOf = (ls: Load[]) =>
   ls.reduce<Load | null>((w, l) => (l.util != null && (!w || l.util > w.util!) ? l : w), null);
 
+/** Each line's bottleneck under the levers. */
+export function lineVerdicts(u: Utilization, lv: Levers, ls = loads(u, lv)) {
+  return u.lines.map((l) => ({
+    lineId: l.lineId,
+    worst: worstOf(ls.filter((s) => s.lineIds.includes(l.lineId))),
+  }));
+}
+
 export interface Ceiling {
   key: string;
   label: string;
-  unit: "ctn" | "kg";
+  /** ctn: cartons; kg: making; mh: Rovema machine-hours (their SKUs differ in size). */
+  unit: "ctn" | "kg" | "mh";
   plan: number;
   /** Most it can take at 85% and today's pace. */
   max: number;
   util: number;
   drivers: Driver[];
+  assumedCrews: number | null;
 }
 
 /** What the month can take on each step over the 85% target, worst first. */
@@ -96,14 +148,16 @@ export function ceilings(u: Utilization): Ceiling[] {
   for (const r of u.resources) {
     const v = r.utilActual;
     if (r.kind === "offload" || v == null || v <= UTIL_TARGET || r.cartons <= 0) continue;
+    const rovema = r.kind === "rovema";
     out.push({
       key: r.key,
       label: r.label,
-      unit: "ctn",
-      plan: r.cartons,
-      max: (r.cartons * UTIL_TARGET) / v,
+      unit: rovema ? "mh" : "ctn",
+      plan: rovema ? r.hours / Math.max(0.05, r.pace) : r.cartons,
+      max: rovema ? (r.available ?? 0) * UTIL_TARGET : (r.cartons * UTIL_TARGET) / v,
       util: v,
       drivers: r.drivers.slice(0, 3),
+      assumedCrews: r.kind === "manual" && r.available == null ? r.parallel : null,
     });
   }
   for (const l of u.lines)
@@ -116,11 +170,129 @@ export function ceilings(u: Utilization): Ceiling[] {
         max: l.capacityKg * UTIL_TARGET,
         util: l.util,
         drivers: [],
+        assumedCrews: null,
       });
   return out.sort((a, b) => b.util - a.util);
 }
 
+export interface Scenario {
+  key: "maint" | "tube" | "crews" | "fridays" | "full" | "all";
+  /** Arabic, as the floor says it. */
+  title: string;
+  body: string;
+  lv: Levers;
+}
+
+const n0 = (v: number) => Math.round(v).toLocaleString("en-US");
+/** Isolates a Latin label or a % inside Arabic text so it reads in order. */
+const iso = (t: string) => `⁨${t}⁩`;
+const pc = (v: number) => iso(`${Math.round(v * 100)}%`);
+const tons = (kg: number) =>
+  `${(kg / 1000).toLocaleString("en-US", { maximumFractionDigits: 0 })} طن`;
+
+const overOf = (u: Utilization) =>
+  u.resources.filter((r) => r.kind !== "offload" && (r.utilActual ?? 0) > UTIL_TARGET);
+const bestPace = (u: Utilization, g: "rovema" | "twist") => {
+  const ps = u.machinePaces.filter((m) => m.group === g).map((m) => m.pace);
+  return ps.length ? Math.max(...ps) : null;
+};
+const worst = <T>(xs: T[], v: (x: T) => number) =>
+  xs.reduce<T | null>((a, b) => (a == null || v(b) > v(a) ? b : a), null);
+
+/** Ready-made scenarios for the month: only the ones that change something. */
+export function scenarios(u: Utilization): Scenario[] {
+  const out: Scenario[] = [];
+  const rov = u.resources.find((r) => r.paceGroup === "rovema");
+  const tw = u.resources.find((r) => r.paceGroup === "twist");
+  const rb = bestPace(u, "rovema");
+  const tb = bestPace(u, "twist");
+  const maint: Levers = {
+    ...NO_CHANGE,
+    rovemaPace: rov && rb != null && rb > rov.pace + 0.01 ? rb : null,
+    twistPace: tw && tb != null && tb > tw.pace + 0.01 ? tb : null,
+  };
+  if (maint.rovemaPace != null || maint.twistPace != null)
+    out.push({
+      key: "maint",
+      title: `الصيانة: ${[
+        maint.rovemaPace != null ? `كل ${iso("Rovema")} بسرعة ${pc(maint.rovemaPace)}` : "",
+        maint.twistPace != null ? `كل ${iso("Twist")} بـ ${pc(maint.twistPace)}` : "",
+      ]
+        .filter(Boolean)
+        .join(" و")}`,
+      body: "لو المكن البطيء وصل لسرعة أحسن ماكينة من نفس النوع.",
+      lv: maint,
+    });
+  const over = overOf(u);
+  const tube = worst(
+    over.filter((r) => r.kind === "tube" && r.maxParallel != null && r.parallel < r.maxParallel),
+    (r) => r.utilActual ?? 0,
+  );
+  if (tube)
+    out.push({
+      key: "tube",
+      title: `${iso(tube.label)}: تيوب زيادة`,
+      body: `${tube.parallel + 1} تيوب بدل ${tube.parallel}، عشان ماكينة كمان تشتغل المقاس ده. التيوب مش بيزوّد ماكينات.`,
+      lv: { ...NO_CHANGE, parallel: { [tube.key]: tube.parallel + 1 } },
+    });
+  const crew = worst(
+    over.filter(
+      (r) => r.kind === "manual" && Math.ceil((r.crewsPerShift ?? 0) - 1e-9) > r.parallel,
+    ),
+    (r) => r.utilActual ?? 0,
+  );
+  const need = crew ? Math.ceil((crew.crewsPerShift ?? 1) - 1e-9) : 0;
+  if (crew) {
+    const size = crew.workersPerShift && need ? crew.workersPerShift / need : null;
+    out.push({
+      key: "crews",
+      title: `${need} أطقم ${iso(crew.label)} في الوردية`,
+      body: size ? `${need * size} فرد في الوردية بدل ${crew.parallel * size}.` : "",
+      lv: { ...NO_CHANGE, parallel: { [crew.key]: need } },
+    });
+  }
+  if (u.fridays > 0)
+    out.push({
+      key: "fridays",
+      title: `نشتغل الـ ${u.fridays} جمع`,
+      body: `${u.fridays} أيام زيادة على كل المكن والخطوط (أوفر تايم).`,
+      lv: { ...NO_CHANGE, fridays: u.fridays },
+    });
+  if (rov || tw)
+    out.push({
+      key: "full",
+      title: "المكن على سرعتها الكاملة",
+      body: "لو كل الماكينات اشتغلت على السرعة المضبوطة طول الوقت. ده سقف نظري، مش هدف.",
+      lv: { ...NO_CHANGE, rovemaPace: rov ? 1 : null, twistPace: tw ? 1 : null },
+    });
+  const parts = out.filter((s) => s.key !== "full");
+  if (parts.length > 1)
+    out.push({
+      key: "all",
+      title: "كله مع بعض",
+      body: "الصيانة والتيوب والأطقم والجمع مع بعض.",
+      lv: parts.reduce<Levers>(
+        (a, s) => ({
+          fridays: Math.max(a.fridays, s.lv.fridays),
+          rovemaPace: s.lv.rovemaPace ?? a.rovemaPace,
+          twistPace: s.lv.twistPace ?? a.twistPace,
+          parallel: { ...a.parallel, ...s.lv.parallel },
+        }),
+        NO_CHANGE,
+      ),
+    });
+  return out;
+}
+
 export type Owner = "Planning" | "Production" | "Maintenance" | "HR";
+
+export interface LineEffect {
+  lineId: string;
+  before: number;
+  after: number;
+  /** The line's bottleneck after the change. */
+  label: string;
+}
 
 export interface Action {
   key: string;
@@ -132,96 +304,132 @@ export interface Action {
   target: string;
   before: number;
   after: number | null;
+  /** What it does to each line the step serves: the line's bottleneck after. */
+  lines: LineEffect[];
+  /** The scenario that tries it in the planner. */
+  scenario: Scenario["key"] | null;
 }
 
-const n0 = (v: number) => Math.round(v).toLocaleString("en-US");
-/** Isolates a Latin label or a % inside Arabic text so it reads in order. */
-const iso = (t: string) => `\u2068${t}\u2069`;
-const pc = (v: number) => iso(`${Math.round(v * 100)}%`);
-const tons = (kg: number) =>
-  `${(kg / 1000).toLocaleString("en-US", { maximumFractionDigits: 0 })} طن`;
-
-/** The suggested actions for the month, biggest effect first. */
+/** The suggested actions for the month, biggest effect on the lines first. */
 export function suggestions(u: Utilization, lineName: (id: string) => string): Action[] {
   const acts: Action[] = [];
-  const over = u.resources.filter((r) => r.kind !== "offload" && (r.utilActual ?? 0) > UTIL_TARGET);
+  const over = overOf(u);
+  const sc = new Map(scenarios(u).map((s) => [s.key, s]));
+  const base = lineVerdicts(u, NO_CHANGE);
+  const effect = (lv: Levers, lineIds: string[]): LineEffect[] => {
+    const after = lineVerdicts(u, lv);
+    return lineIds.flatMap((id) => {
+      const b = base.find((x) => x.lineId === id)?.worst;
+      const a = after.find((x) => x.lineId === id)?.worst;
+      return b?.util != null && a?.util != null
+        ? [{ lineId: id, before: b.util, after: a.util, label: a.label }]
+        : [];
+    });
+  };
 
   for (const r of over) {
     const v = r.utilActual!;
-    const max = (r.cartons * UTIL_TARGET) / v;
     const top = r.drivers
       .slice(0, 2)
       .map((d) => `${d.name} (${n0(d.cartons)} كرتونة)`)
       .join(" و ");
-    acts.push({
-      key: `cap:${r.key}`,
-      owner: "Planning",
-      title: `حدّ ${iso(r.label)} في الـ forecast`,
-      body:
-        `الشهر يستحمل حوالي ${n0(max)} كرتونة على الـ 85% بالسرعة الفعلية، والخطة ${n0(r.cartons)}` +
-        (r.cartons > max ? ` (زيادة ${n0(r.cartons - max)}). ` : ". ") +
-        (top ? `أكبر الأصناف: ${top}. ` : "") +
-        "الزيادة تتأجل للشهر اللي بعده أو تتحول لصنف على مورد فاضي.",
-      target: r.label,
-      before: v,
-      after: UTIL_TARGET,
-    });
-    if (r.kind === "tube" && r.maxParallel != null && r.parallel < r.maxParallel) {
-      const lv = { ...NO_CHANGE, parallel: { [r.key]: r.parallel + 1 } };
+    if (r.kind === "rovema") {
+      const need = r.hours / Math.max(0.05, r.pace) / Math.max(1, u.workingDays);
+      const can = ((r.available ?? 0) / Math.max(1, u.workingDays)) * UTIL_TARGET;
       acts.push({
-        key: `tube:${r.key}`,
-        owner: "Production",
-        title: `${iso(r.label)}: تيوب زيادة (${r.parallel + 1} بدل ${r.parallel})`,
-        body: `أي Rovema تقدر تشغّل المقاس ده، بس عندنا ${r.parallel} تيوب بس. تيوب زيادة بيخلّي ماكينة كمان تشتغل عليه. خلي بالك إن الـ Rovema كلها مع بعض بتفضل زي ما هي.`,
+        key: `cap:${r.key}`,
+        owner: "Planning",
+        title: `قلّل أصناف الـ ${iso("Rovema")} في الـ forecast`,
+        body:
+          `الـ ${iso("Rovema")} الأربعة محتاجين ${n0(need)} ساعة ماكينة في اليوم، ونقدر ${n0(can)} على الـ 85%. ` +
+          (top ? `أكبر الأصناف: ${top}.` : ""),
         target: r.label,
         before: v,
-        after: loadOf(u, r, lv),
+        after: UTIL_TARGET,
+        lines: [],
+        scenario: null,
+      });
+    } else {
+      const max = (r.cartons * UTIL_TARGET) / v;
+      const assumed = r.kind === "manual" && r.available == null;
+      acts.push({
+        key: `cap:${r.key}`,
+        owner: "Planning",
+        title: `حدّ ${iso(r.label)} في الـ forecast`,
+        body:
+          `الشهر يستحمل حوالي ${n0(max)} كرتونة على الـ 85% بالسرعة الفعلية` +
+          (assumed ? ` (على افتراض ${r.parallel} طقم في الوردية)` : "") +
+          `، والخطة ${n0(r.cartons)}` +
+          (r.cartons > max ? ` (زيادة ${n0(r.cartons - max)}). ` : ". ") +
+          (top ? `أكبر الأصناف: ${top}. ` : "") +
+          "الزيادة تتأجل للشهر اللي بعده أو تتحول لصنف على مورد فاضي.",
+        target: r.label,
+        before: v,
+        after: UTIL_TARGET,
+        lines: [],
+        scenario: null,
       });
     }
-    if (r.kind === "manual") {
-      const need = Math.ceil((r.crewsPerShift ?? v) - 1e-9);
-      if (need > r.parallel) {
-        const lv = { ...NO_CHANGE, parallel: { [r.key]: need } };
-        const crew = r.workersPerShift && need ? r.workersPerShift / need : null;
-        acts.push({
-          key: `crew:${r.key}`,
-          owner: "HR",
-          title: `${need} أطقم ${iso(r.label)} في كل وردية`,
-          body:
-            `الخطة محتاجة ${(r.crewsPerShift ?? v).toFixed(1)} طقم شغالين مع بعض` +
-            (crew ? `، يعني ${need * crew} فرد في الوردية بدل ${r.parallel * crew}` : "") +
-            ". ولو مش متاح، عبّي من آخر الشهر اللي قبله.",
-          target: r.label,
-          before: v,
-          after: loadOf(u, r, lv),
-        });
-      }
-    }
+  }
+
+  const tube = sc.get("tube");
+  if (tube) {
+    const r = u.resources.find((x) => x.key === Object.keys(tube.lv.parallel)[0])!;
+    acts.push({
+      key: `tube:${r.key}`,
+      owner: "Production",
+      title: `${iso(r.label)}: تيوب زيادة (${r.parallel + 1} بدل ${r.parallel})`,
+      body: `أي ${iso("Rovema")} تقدر تشغّل المقاس ده، بس عندنا ${r.parallel} تيوب بس. التيوب الزيادة بيحل مشكلة المقاس ده، بس مش بيزوّد ماكينات، فشوف الخط بعدها تحت.`,
+      target: r.label,
+      before: r.utilActual!,
+      after: loadOf(u, r, tube.lv),
+      lines: effect(tube.lv, r.lineIds),
+      scenario: "tube",
+    });
+  }
+
+  const crews = sc.get("crews");
+  if (crews) {
+    const r = u.resources.find((x) => x.key === Object.keys(crews.lv.parallel)[0])!;
+    const need = crews.lv.parallel[r.key];
+    const size = r.workersPerShift && need ? r.workersPerShift / need : null;
+    acts.push({
+      key: `crew:${r.key}`,
+      owner: "HR",
+      title: `${need} أطقم ${iso(r.label)} في كل وردية`,
+      body:
+        `الخطة محتاجة ${(r.crewsPerShift ?? 0).toFixed(1)} طقم شغالين مع بعض` +
+        (size ? `، يعني ${need * size} فرد في الوردية بدل ${r.parallel * size}` : "") +
+        ". ولو مش متاح، عبّي من آخر الشهر اللي قبله.",
+      target: r.label,
+      before: r.utilActual!,
+      after: loadOf(u, r, crews.lv),
+      lines: effect(crews.lv, r.lineIds),
+      scenario: "crews",
+    });
   }
 
   // pace — one action per machine group, judged on its worst resource
   for (const g of ["rovema", "twist"] as const) {
     const rs = over.filter((r) => r.paceGroup === g);
-    if (!rs.length) continue;
-    const ms = u.machinePaces.filter((m) => m.group === g);
-    if (!ms.length) continue;
-    const best = Math.max(...ms.map((m) => m.pace));
-    const cur = rs[0].pace;
-    if (best <= cur + 0.01) continue;
-    const worst = rs.reduce((a, b) => ((a.utilActual ?? 0) >= (b.utilActual ?? 0) ? a : b));
+    const best = bestPace(u, g);
+    if (!rs.length || best == null || best <= rs[0].pace + 0.01) continue;
+    const w = worst(rs, (r) => r.utilActual ?? 0)!;
     const lv = { ...NO_CHANGE, [g === "rovema" ? "rovemaPace" : "twistPace"]: best };
-    const slow = ms
-      .filter((m) => m.pace < best - 0.05)
+    const slow = u.machinePaces
+      .filter((m) => m.group === g && m.pace < best - 0.05)
       .map((m) => iso(`${m.name} ${Math.round(m.pace * 100)}%`))
       .join("، ");
     acts.push({
       key: `pace:${g}`,
       owner: "Maintenance",
       title: `رفّع سرعة الـ ${iso(g === "rovema" ? "Rovema" : "Twist")} لمستوى أحسن ماكينة (${pc(best)})`,
-      body: `المتوسط النهارده ${pc(cur)} من السرعة المضبوطة. ${slow ? `الأبطأ: ${slow}. ` : ""}لو كلهم وصلوا ${pc(best)} الضغط بيقل من غير ماكينة جديدة. ابدأ بأعلى أعطالها في Fix & verify.`,
-      target: worst.label,
-      before: worst.utilActual!,
-      after: loadOf(u, worst, lv),
+      body: `المتوسط النهارده ${pc(rs[0].pace)} من السرعة المضبوطة. ${slow ? `الأبطأ: ${slow}. ` : ""}لو كلهم وصلوا ${pc(best)} الضغط بيقل من غير ماكينة جديدة. ابدأ بأعلى أعطالها في Fix & verify.`,
+      target: w.label,
+      before: w.utilActual!,
+      after: loadOf(u, w, lv),
+      lines: effect(lv, [...new Set(rs.flatMap((r) => r.lineIds))]),
+      scenario: "maint",
     });
   }
 
@@ -231,29 +439,34 @@ export function suggestions(u: Utilization, lineName: (id: string) => string): A
     acts.push({
       key: `making:${l.lineId}`,
       owner: "Planning",
-      title: `حدّ تصنيع ${lineName(l.lineId)}`,
+      title: `حدّ تصنيع ${iso(lineName(l.lineId))}`,
       body: `الخط يقدر يعمل حوالي ${tons(l.capacityKg * UTIL_TARGET)} على الـ 85% في الشهر، والخطة ${tons(l.planKg)}. لو التغليف لحق، التصنيع هيفضل عنق الزجاجة.`,
       target: `${lineName(l.lineId)} making`,
       before: l.util,
       after: UTIL_TARGET,
+      lines: [],
+      scenario: null,
     });
   }
 
-  // Fridays — one action on the worst step overall
+  // Fridays — judged on every line
+  const fri = sc.get("fridays");
   const now = worstOf(loads(u, NO_CHANGE));
-  if (u.fridays > 0 && now?.util != null && now.util > UTIL_TARGET) {
-    const lv = { ...NO_CHANGE, fridays: u.fridays };
-    const after = loads(u, lv).find((x) => x.key === now.key)?.util ?? null;
+  if (fri && now?.util != null && now.util > UTIL_TARGET)
     acts.push({
       key: "fridays",
       owner: "Production",
       title: `شغّل الجمع (${u.fridays} في الشهر)`,
-      body: `كل جمعة بتزوّد يوم على التصنيع والتغليف مع بعض. بتساعد على كل الخطوط، بس بتكلّف أوفر تايم.`,
+      body: "كل جمعة بتزوّد يوم على التصنيع والتغليف مع بعض. بتساعد على كل الخطوط، بس بتكلّف أوفر تايم.",
       target: now.kind === "making" ? `${lineName(now.lineIds[0])} making` : now.label,
       before: now.util,
-      after,
+      after: loads(u, fri.lv).find((x) => x.key === now.key)?.util ?? null,
+      lines: effect(
+        fri.lv,
+        u.lines.map((l) => l.lineId),
+      ),
+      scenario: "fridays",
     });
-  }
 
   // offload — spare tubes and Rovema 5, to move part of the mix to
   if (over.some((r) => r.kind === "tube" || r.kind === "rovema")) {
@@ -262,7 +475,7 @@ export function suggestions(u: Utilization, lineName: (id: string) => string): A
         (r.kind === "tube" && (r.utilActual ?? 1) < 0.5) || (r.kind === "offload" && r.hours > 0),
     );
     if (spare.length) {
-      const worst = over.find((r) => r.kind === "tube") ?? over[0];
+      const w = over.find((r) => r.kind === "tube") ?? over[0];
       acts.push({
         key: "offload",
         owner: "Planning",
@@ -275,16 +488,22 @@ export function suggestions(u: Utilization, lineName: (id: string) => string): A
           )
           .join(
             "، ",
-          )}. الضغط كله على ${iso(worst.label)}، فاعرض على المبيعات تحويل جزء منه لمقاس فاضي.`,
-        target: worst.label,
-        before: worst.utilActual!,
+          )}. الضغط كله على ${iso(w.label)}، فاعرض على المبيعات تحويل جزء منه لمقاس فاضي.`,
+        target: w.label,
+        before: w.utilActual!,
         after: null,
+        lines: [],
+        scenario: null,
       });
     }
   }
 
-  return acts.sort(
-    (a, b) =>
-      (b.after == null ? 0 : b.before - b.after) - (a.after == null ? 0 : a.before - a.after),
-  );
+  // biggest drop on the worst line it touches first; caps after the rest
+  const gain = (a: Action) =>
+    a.lines.length
+      ? Math.max(...a.lines.map((l) => l.before - l.after))
+      : a.after == null
+        ? -1
+        : (a.before - a.after) * 0.5;
+  return acts.sort((a, b) => gain(b) - gain(a));
 }

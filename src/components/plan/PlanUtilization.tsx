@@ -1,20 +1,22 @@
-// Plan adherence › Utilization (mockups "Jammy Utilization", 2 Dec 2026, and
-// "Utilization v3", 3 Dec 2026): the month's plan against making capacity per
-// line and packing capacity per resource (Rovema tubes, the Twists, manual
-// crews) — the plan check, the plant as a pipeline with each line's
-// bottleneck, what the month can take, a what-if on the levers and the
-// suggested actions. Numbers: src/lib/utilization.ts and utilization-plan.ts.
+// Plan adherence › Utilization (mockups "Jammy Utilization", 2 Dec 2026,
+// "Utilization v3" and "Utilization ops audit", 3 Dec 2026): can we make the
+// month's plan, where's the squeeze, what to do, and a scenario planner that
+// answers in cartons a day. Every number is at the pace the machines really
+// run. Numbers: src/lib/utilization.ts and utilization-plan.ts.
 import { useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
-import { bottleneckOf, UTIL_TARGET, type Resource, type Utilization } from "@/lib/utilization";
+import { UTIL_TARGET, type Resource, type Utilization } from "@/lib/utilization";
 import {
   ceilings,
+  lineVerdicts,
   loads,
   NO_CHANGE,
+  scenarios,
   suggestions,
   worstOf,
   type Levers,
   type Load,
+  type Scenario,
 } from "@/lib/utilization-plan";
 
 const pct = (v: number | null) => (v == null ? "—" : `${Math.round(v * 100)}%`);
@@ -56,6 +58,13 @@ function Gauge({ v }: { v: number | null }) {
 
 const MONTH_NAME = (m: string) =>
   new Date(`${m}-01T00:00:00`).toLocaleDateString("en-GB", { month: "long" });
+const MONTH_AR = (m: string) =>
+  new Date(`${m}-01T00:00:00`).toLocaleDateString("ar-EG", { month: "long" });
+
+const assumed = (l: Load) =>
+  l.assumedCrews != null
+    ? ` (assumes ${l.assumedCrews} crew${l.assumedCrews === 1 ? "" : "s"} a shift)`
+    : "";
 
 /** The banner on top of Plan adherence when the month's plan is over capacity. */
 export function UtilizationBanner({
@@ -68,9 +77,7 @@ export function UtilizationBanner({
   onOpen?: () => void;
 }) {
   if (!u || !u.configured) return null;
-  const over = u.lines
-    .map((l) => ({ l, b: bottleneckOf(u, l.lineId, true) }))
-    .filter((x) => x.b && x.b.util > 1);
+  const over = lineVerdicts(u, NO_CHANGE).filter((x) => (x.worst?.util ?? 0) > 1);
   if (over.length === 0) return null;
   return (
     <div
@@ -87,7 +94,10 @@ export function UtilizationBanner({
           {over.length === 1 ? "" : "s"}.
         </b>{" "}
         {over
-          .map(({ l, b }) => `${lineName(l.lineId)}: ${b!.label} at ${pct(b!.util)}`)
+          .map(
+            ({ lineId, worst: w }) =>
+              `${lineName(lineId)}: ${w!.kind === "making" ? "making" : w!.label} at ${pct(w!.util)}${assumed(w!)}`,
+          )
           .join(" · ")}
         <span className="text-muted-foreground"> — at the pace the machines really run.</span>
       </p>
@@ -105,8 +115,8 @@ export function UtilizationBanner({
   );
 }
 
-function ResourceRow({ r, actual }: { r: Resource; actual: boolean }) {
-  const v = actual ? r.utilActual : r.utilNameplate;
+function ResourceRow({ r }: { r: Resource }) {
+  const v = r.utilActual;
   const t = tone(v);
   return (
     <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 border-t border-border px-3 py-2.5 first:border-t-0 md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_120px_70px] md:px-4">
@@ -123,7 +133,7 @@ function ResourceRow({ r, actual }: { r: Resource; actual: boolean }) {
       <p className="col-span-2 text-[11.5px] tabular-nums text-muted-foreground md:order-3 md:col-span-1 md:text-right">
         {r.kind === "manual"
           ? `${r.crewsPerShift!.toFixed(2)} crews a shift · ${r.workersPerShift} people`
-          : `${n0(actual ? r.hours / Math.max(0.05, r.pace) : r.hours)} of ${r.available == null ? "—" : n0(r.available)} h`}
+          : `${n0(r.hours / Math.max(0.05, r.pace))} of ${r.available == null ? "—" : n0(r.available)} h`}
       </p>
     </li>
   );
@@ -200,6 +210,29 @@ function Dial({ v }: { v: number | null }) {
 const stepLabel = (l: Load, lineName: (id: string | null) => string) =>
   l.kind === "making" ? `${lineName(l.lineIds[0])} making` : l.label;
 
+/** The floor's name for a step, in Arabic. */
+const arName = (l: Load, lineName: (id: string | null) => string) => {
+  switch (l.kind) {
+    case "making":
+      return `تصنيع ${lineName(l.lineIds[0])}`;
+    case "tube":
+      return `أكياس ${l.label.replace("Tube", "تيوب")}`;
+    case "rovema":
+      return "ماكينات Rovema مع بعض";
+    case "twist":
+      return "Twist (بكتين ميكس)";
+    case "manual":
+      return `تعبئة يدوي: ${l.label}`;
+    default:
+      return l.label;
+  }
+};
+const UNIT_AR = { ctn: "كرتونة", t: "طن", mh: "ساعة ماكينة" } as const;
+const perDay = (l: Load, v: number) =>
+  l.unit === "t"
+    ? v.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+    : n0(v);
+
 function PlanCheck({
   u,
   steps,
@@ -210,11 +243,8 @@ function PlanCheck({
   lineName: (id: string | null) => string;
 }) {
   const worst = worstOf(steps);
-  const perLine = u.lines.map((l) => ({
-    l,
-    b: worstOf(steps.filter((s) => s.lineIds.includes(l.lineId))),
-  }));
-  const over = perLine.filter((x) => (x.b?.util ?? 0) > 1);
+  const perLine = lineVerdicts(u, NO_CHANGE, steps);
+  const over = perLine.filter((x) => (x.worst?.util ?? 0) > 1);
   const w = worst?.util ?? null;
   return (
     <section
@@ -235,25 +265,34 @@ function PlanCheck({
         </p>
         <p dir="rtl" className="text-right text-sm text-muted-foreground">
           {over.length
-            ? `الخطة أكبر من طاقة ${over.map((x) => lineName(x.l.lineId)).join(" و ")}، فالفرق هنا مش تقصير إنتاج.`
+            ? `الخطة أكبر من طاقة ${over.map((x) => lineName(x.lineId)).join(" و ")}، فالفرق هنا مش تقصير إنتاج.`
             : w != null && w > UTIL_TARGET
               ? "الخطة داخلة في الطاقة، بس فوق الـ 85%، فمفيش مساحة لأي عطل."
               : "الخطة جوه الطاقة وفيه مساحة."}
         </p>
         <div className="mt-2 flex flex-wrap gap-1.5">
-          {perLine.map(({ l, b }) => (
+          {perLine.map(({ lineId, worst: b }) => (
             <span
-              key={l.lineId}
+              key={lineId}
               className={cn(
                 "rounded-full border border-border bg-muted/40 px-2.5 py-0.5 text-xs font-semibold",
                 TEXT[tone(b?.util ?? null)],
               )}
             >
-              {lineName(l.lineId)} · {b ? <bdi>{stepLabel(b, lineName)}</bdi> : "—"}{" "}
+              {lineName(lineId)} · {b ? <bdi>{stepLabel(b, lineName)}</bdi> : "—"}{" "}
               {b && pct(b.util)}
+              {b?.assumedCrews != null && (
+                <span className="font-normal text-muted-foreground">
+                  {" "}
+                  · assumes {b.assumedCrews} crew
+                </span>
+              )}
             </span>
           ))}
         </div>
+        <p className="mt-2 text-[11px] text-muted-foreground">
+          The line is the 85% mark: 15% is kept for faults and changeovers.
+        </p>
       </div>
     </section>
   );
@@ -275,6 +314,8 @@ const GROUP: Record<Load["kind"], string> = {
   manual: "Manual",
   offload: "Offload",
 };
+/** Steps under this load fold into one "also" line in the pipeline. */
+const SMALL = 0.1;
 
 function Pipeline({
   u,
@@ -287,16 +328,18 @@ function Pipeline({
 }) {
   return (
     <Card
-      title="The plant as a pipeline"
-      sub="Making (line capacity) → packing (tubes, Twists, crews). The tightest step of each line is marked."
+      title="Where's the squeeze"
+      sub="Each line from making to packing. The tightest step is marked."
       testId="util-pipeline"
     >
       <div className="flex flex-col gap-3">
         {u.lines.map((l) => {
-          const st = steps
+          const all = steps
             .filter((s) => s.lineIds.includes(l.lineId))
             .sort((a, b) => ORDER[a.kind] - ORDER[b.kind]);
-          const b = worstOf(st);
+          const b = worstOf(all);
+          const st = all.filter((s) => s === b || (s.util ?? 0) >= SMALL);
+          const small = all.filter((s) => !st.includes(s));
           return (
             <div
               key={l.lineId}
@@ -308,306 +351,64 @@ function Pipeline({
                   bottleneck <b className={TEXT[tone(b?.util ?? null)]}>{pct(b?.util ?? null)}</b>
                 </span>
               </p>
-              <ol className="grid min-w-0 grid-cols-2 gap-2 pt-2 md:flex md:overflow-x-auto md:pb-1">
-                {st.map((s) => {
-                  const bn = s === b;
-                  return (
-                    <li
-                      key={s.key}
-                      className={cn(
-                        "relative min-w-0 rounded-xl border bg-muted/30 px-3 py-2 md:min-w-[132px] md:flex-1",
-                        bn
-                          ? "border-destructive-strong ring-2 ring-destructive/25"
-                          : "border-border",
-                      )}
-                    >
-                      {bn && (
-                        <span className="absolute -top-2 left-2 rounded-full bg-destructive-strong px-2 text-[10px] font-extrabold tracking-wide text-white">
-                          BOTTLENECK
-                        </span>
-                      )}
-                      <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                        {GROUP[s.kind]}
-                      </p>
-                      <p className="truncate text-[13px] font-semibold" title={s.label}>
-                        {s.label}
-                      </p>
-                      <p
+              <div className="min-w-0">
+                <ol className="grid min-w-0 grid-cols-2 gap-2 pt-2 md:flex md:overflow-x-auto md:pb-1">
+                  {st.map((s) => {
+                    const bn = s === b;
+                    return (
+                      <li
+                        key={s.key}
                         className={cn(
-                          "mb-1.5 text-xl font-extrabold tabular-nums",
-                          TEXT[tone(s.util)],
+                          "relative min-w-0 rounded-xl border bg-muted/30 px-3 py-2 md:min-w-[132px] md:flex-1",
+                          bn
+                            ? "border-destructive-strong ring-2 ring-destructive/25"
+                            : "border-border",
                         )}
                       >
-                        {pct(s.util)}
-                      </p>
-                      <Gauge v={s.util} />
-                    </li>
-                  );
-                })}
-              </ol>
-            </div>
-          );
-        })}
-      </div>
-    </Card>
-  );
-}
-
-function Ceilings({ u, lineName }: { u: Utilization; lineName: (id: string | null) => string }) {
-  const cs = ceilings(u);
-  if (!cs.length) return null;
-  return (
-    <Card
-      title="What this month can take"
-      sub="The most each step can take at the 85% target and the pace the machines really run, against the plan — check it before the forecast is uploaded."
-      testId="util-ceilings"
-    >
-      <div className="grid gap-2 md:grid-cols-3 md:gap-3">
-        {cs.map((c) => {
-          const top = Math.max(c.plan, c.max) * 1.08;
-          const fmt = (v: number) => (c.unit === "kg" ? t1(v) : n0(v));
-          const name = c.unit === "kg" ? `${lineName(c.key.slice(7))} making` : c.label;
-          return (
-            <div key={c.key} className="min-w-0 rounded-xl border border-border bg-muted/30 p-3">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                {name}
-              </p>
-              <p className="flex flex-wrap items-baseline gap-x-2">
-                <b className="text-xl font-extrabold tabular-nums">{fmt(c.max)}</b>
-                <span className="text-xs text-muted-foreground">
-                  {c.unit === "kg" ? "a month" : "ctn a month"}
-                </span>
-              </p>
-              <div className="relative my-2 h-2.5 rounded-full bg-muted" aria-hidden="true">
-                <span
-                  className={cn("absolute inset-y-0 left-0 rounded-full", BAR[tone(c.util)])}
-                  style={{ width: `${(c.plan / top) * 100}%` }}
-                />
-                <span
-                  className="absolute -inset-y-1 w-0.5 rounded bg-foreground"
-                  style={{ left: `${(c.max / top) * 100}%` }}
-                />
-              </div>
-              <p className="text-xs tabular-nums text-muted-foreground">
-                Plan {fmt(c.plan)} ·{" "}
-                <b className="text-destructive-strong">
-                  {fmt(Math.max(0, c.plan - c.max))} {c.unit === "kg" ? "" : "ctn "}over
-                </b>
-              </p>
-              {c.drivers.length > 0 && (
-                <ul className="mt-2 space-y-0.5 text-[11.5px] text-muted-foreground">
-                  {c.drivers.map((d) => (
-                    <li key={d.code} className="flex justify-between gap-2">
-                      <span dir="rtl" className="min-w-0 truncate">
-                        {d.name}
+                        {bn && (
+                          <span className="absolute -top-2 left-2 rounded-full bg-destructive-strong px-2 text-[10px] font-extrabold tracking-wide text-white">
+                            BOTTLENECK
+                          </span>
+                        )}
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                          {GROUP[s.kind]}
+                        </p>
+                        <p className="truncate text-[13px] font-semibold" title={s.label}>
+                          {s.label}
+                        </p>
+                        <p
+                          className={cn(
+                            "mb-1.5 text-xl font-extrabold tabular-nums",
+                            TEXT[tone(s.util)],
+                          )}
+                        >
+                          {pct(s.util)}
+                        </p>
+                        <Gauge v={s.util} />
+                        {s.assumedCrews != null && (
+                          <p className="mt-1 text-[10.5px] text-muted-foreground">
+                            assumes {s.assumedCrews} crew a shift
+                          </p>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ol>
+                {small.length > 0 && (
+                  <p className="mt-1 text-[11.5px] text-muted-foreground">
+                    Also:{" "}
+                    {small.map((s, i) => (
+                      <span key={s.key}>
+                        {i > 0 && " · "}
+                        <bdi>{s.label}</bdi> {pct(s.util)}
                       </span>
-                      <b className="shrink-0 tabular-nums">{n0(d.cartons)} ctn</b>
-                    </li>
-                  ))}
-                </ul>
-              )}
+                    ))}
+                  </p>
+                )}
+              </div>
             </div>
           );
         })}
-      </div>
-    </Card>
-  );
-}
-
-function Lever({
-  id,
-  label,
-  value,
-  shown,
-  min,
-  max,
-  hint,
-  onChange,
-}: {
-  id: string;
-  label: string;
-  value: number;
-  shown: string;
-  min: number;
-  max: number;
-  hint: string;
-  onChange: (v: number) => void;
-}) {
-  return (
-    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 border-t border-border py-2.5 first:border-t-0">
-      <label htmlFor={id} className="text-sm font-semibold">
-        {label}
-      </label>
-      <span className="text-right font-extrabold tabular-nums">{shown}</span>
-      <input
-        id={id}
-        type="range"
-        min={min}
-        max={max}
-        step={1}
-        value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
-        className="col-span-2 h-11 w-full accent-primary md:h-7"
-      />
-      <p className="col-span-2 text-[11.5px] text-muted-foreground">{hint}</p>
-    </div>
-  );
-}
-
-function WhatIf({
-  u,
-  base,
-  lineName,
-}: {
-  u: Utilization;
-  base: Load[];
-  lineName: (id: string | null) => string;
-}) {
-  const [lv, setLv] = useState<Levers>(NO_CHANGE);
-  const steps = useMemo(() => loads(u, lv), [u, lv]);
-  const rov = u.resources.find((r) => r.paceGroup === "rovema");
-  const tw = u.resources.find((r) => r.paceGroup === "twist");
-  const counted = u.resources.filter((r) => r.kind !== "offload");
-  const tube = counted
-    .filter((r) => r.kind === "tube" && r.maxParallel != null && r.maxParallel > r.parallel)
-    .sort((a, b) => (b.utilActual ?? 0) - (a.utilActual ?? 0))[0];
-  const crew = counted
-    .filter((r) => r.kind === "manual")
-    .sort((a, b) => (b.utilActual ?? 0) - (a.utilActual ?? 0))[0];
-  const p100 = (v: number) => Math.round(v * 100);
-  const rows = steps
-    .filter((s) => s.util != null)
-    .sort(
-      (a, b) =>
-        (base.find((x) => x.key === b.key)?.util ?? 0) -
-        (base.find((x) => x.key === a.key)?.util ?? 0),
-    )
-    .slice(0, 8);
-  const set = (p: Partial<Levers>) => setLv((x) => ({ ...x, ...p }));
-  return (
-    <Card
-      title="What-if"
-      sub="Move a lever and the loads follow, at actual pace. Nothing is saved."
-      testId="util-whatif"
-      pdfExclude
-      right={
-        <button
-          type="button"
-          onClick={() => setLv(NO_CHANGE)}
-          className="min-h-11 rounded-lg border border-border bg-card px-3 text-sm font-semibold md:min-h-9"
-        >
-          Reset
-        </button>
-      }
-    >
-      <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
-        <div>
-          {u.fridays > 0 && (
-            <Lever
-              id="lv-fri"
-              label="Fridays worked"
-              value={lv.fridays}
-              shown={String(lv.fridays)}
-              min={0}
-              max={u.fridays}
-              hint="Each Friday adds a day to every machine, crew and line."
-              onChange={(v) => set({ fridays: v })}
-            />
-          )}
-          {rov && (
-            <Lever
-              id="lv-rov"
-              label="Rovema real pace"
-              value={p100(lv.rovemaPace ?? rov.pace)}
-              shown={`${p100(lv.rovemaPace ?? rov.pace)}%`}
-              min={30}
-              max={90}
-              hint={`Today ${p100(rov.pace)}% of set speed${
-                u.machinePaces.filter((m) => m.group === "rovema").length
-                  ? ` (${u.machinePaces
-                      .filter((m) => m.group === "rovema")
-                      .map((m) => `${m.name} ${p100(m.pace)}`)
-                      .join(" · ")})`
-                  : ""
-              }.`}
-              onChange={(v) => set({ rovemaPace: v / 100 })}
-            />
-          )}
-          {tw && (
-            <Lever
-              id="lv-tw"
-              label="Twist real pace"
-              value={p100(lv.twistPace ?? tw.pace)}
-              shown={`${p100(lv.twistPace ?? tw.pace)}%`}
-              min={20}
-              max={90}
-              hint={`Today ${p100(tw.pace)}% of their speed${
-                u.machinePaces.filter((m) => m.group === "twist").length
-                  ? ` (${u.machinePaces
-                      .filter((m) => m.group === "twist")
-                      .map((m) => `${m.name} ${p100(m.pace)}`)
-                      .join(" · ")})`
-                  : ""
-              }.`}
-              onChange={(v) => set({ twistPace: v / 100 })}
-            />
-          )}
-          {tube && (
-            <Lever
-              id="lv-tube"
-              label={`${tube.label} — tubes`}
-              value={lv.parallel[tube.key] ?? tube.parallel}
-              shown={String(lv.parallel[tube.key] ?? tube.parallel)}
-              min={tube.parallel}
-              max={tube.maxParallel!}
-              hint="Another tube lets one more Rovema run this size."
-              onChange={(v) => set({ parallel: { ...lv.parallel, [tube.key]: v } })}
-            />
-          )}
-          {crew && (
-            <Lever
-              id="lv-crew"
-              label={`${crew.label} — crews a shift`}
-              value={lv.parallel[crew.key] ?? crew.parallel}
-              shown={String(lv.parallel[crew.key] ?? crew.parallel)}
-              min={1}
-              max={Math.max(4, Math.ceil(crew.crewsPerShift ?? 1))}
-              hint={crew.detail}
-              onChange={(v) => set({ parallel: { ...lv.parallel, [crew.key]: v } })}
-            />
-          )}
-        </div>
-        <ul className="flex flex-col gap-2" data-testid="util-whatif-rows">
-          <li className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-            Load after the levers
-          </li>
-          {rows.map((s) => {
-            const b = base.find((x) => x.key === s.key)?.util ?? null;
-            const d = s.util != null && b != null ? s.util - b : 0;
-            return (
-              <li
-                key={s.key}
-                className="grid grid-cols-[minmax(0,1fr)_52px_64px] items-center gap-2"
-              >
-                <div className="min-w-0">
-                  <p className="truncate text-[13px] font-semibold">{stepLabel(s, lineName)}</p>
-                  <Gauge v={s.util} />
-                </div>
-                <b className={cn("text-right tabular-nums", TEXT[tone(s.util)])}>{pct(s.util)}</b>
-                <span
-                  className={cn(
-                    "text-right text-xs font-bold tabular-nums",
-                    d < -0.005 ? TEXT.ok : d > 0.005 ? TEXT.bad : TEXT.muted,
-                  )}
-                >
-                  {Math.abs(d) < 0.005
-                    ? "—"
-                    : `${d < 0 ? "▼" : "▲"} ${Math.abs(Math.round(d * 100))} pts`}
-                </span>
-              </li>
-            );
-          })}
-        </ul>
       </div>
     </Card>
   );
@@ -635,12 +436,20 @@ function Pill({ v }: { v: number }) {
   );
 }
 
-function Actions({ u, lineName }: { u: Utilization; lineName: (id: string | null) => string }) {
+function Actions({
+  u,
+  lineName,
+  onTry,
+}: {
+  u: Utilization;
+  lineName: (id: string | null) => string;
+  onTry: (k: Scenario["key"]) => void;
+}) {
   const acts = useMemo(() => suggestions(u, (id) => lineName(id)), [u, lineName]);
   return (
     <Card
-      title="Suggested actions"
-      sub="Written from this month's numbers, biggest effect first · load before → after"
+      title="What to do"
+      sub="Written from this month's numbers. Each shows the step before → after, and the line's bottleneck after it."
       testId="util-actions"
     >
       {acts.length === 0 ? (
@@ -680,10 +489,511 @@ function Actions({ u, lineName }: { u: Utilization; lineName: (id: string | null
               <p dir="rtl" className="text-right text-[13.5px] text-muted-foreground">
                 {a.body}
               </p>
+              {a.lines.length > 0 && (
+                <ul className="space-y-0.5 text-xs" data-testid="util-action-lines">
+                  {a.lines.map((e) => (
+                    <li key={e.lineId} className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold">{lineName(e.lineId)} after:</span>
+                      <Pill v={e.after} />
+                      <span className={TEXT[tone(e.after)]}>
+                        {e.after > 1
+                          ? "still doesn't fit"
+                          : e.after > UTIL_TARGET
+                            ? "tight"
+                            : "fits"}
+                      </span>
+                      <span className="text-muted-foreground">
+                        · <bdi>{e.label === "Making" ? "making" : e.label}</bdi>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {a.scenario && (
+                <button
+                  type="button"
+                  onClick={() => onTry(a.scenario!)}
+                  className="mt-1 min-h-11 self-start rounded-lg border border-border bg-card px-3 text-sm font-semibold md:min-h-8"
+                  data-pdf-exclude="true"
+                >
+                  Try it in the planner ↓
+                </button>
+              )}
             </li>
           ))}
         </ul>
       )}
+    </Card>
+  );
+}
+
+function Stepper({
+  id,
+  label,
+  value,
+  min,
+  max,
+  hint,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  hint: string;
+  onChange: (v: number) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1 border-t border-border py-2.5 first:border-t-0">
+      <div className="flex items-center justify-between gap-3" dir="rtl">
+        <span id={`${id}-l`} className="text-sm font-bold">
+          {label}
+        </span>
+        <div className="flex items-center gap-1" dir="ltr" role="group" aria-labelledby={`${id}-l`}>
+          <button
+            type="button"
+            aria-label="Less"
+            disabled={value <= min}
+            onClick={() => onChange(value - 1)}
+            className="h-11 w-11 rounded-lg border border-border bg-muted/40 text-lg font-bold disabled:opacity-40 md:h-9 md:w-9"
+          >
+            −
+          </button>
+          <output id={id} className="min-w-12 text-center text-lg font-extrabold tabular-nums">
+            {value}
+          </output>
+          <button
+            type="button"
+            aria-label="More"
+            disabled={value >= max}
+            onClick={() => onChange(value + 1)}
+            className="h-11 w-11 rounded-lg border border-border bg-muted/40 text-lg font-bold disabled:opacity-40 md:h-9 md:w-9"
+          >
+            +
+          </button>
+        </div>
+      </div>
+      <p dir="rtl" className="text-right text-[11.5px] text-muted-foreground">
+        {hint}
+      </p>
+    </div>
+  );
+}
+
+function Slider({
+  id,
+  label,
+  value,
+  min,
+  max,
+  hint,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  hint: string;
+  onChange: (v: number) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1 border-t border-border py-2.5 first:border-t-0">
+      <div className="flex items-baseline justify-between gap-3" dir="rtl">
+        <label htmlFor={id} className="text-sm font-bold">
+          {label}
+        </label>
+        <span className="font-extrabold tabular-nums" dir="ltr">
+          {value}%
+        </span>
+      </div>
+      <input
+        id={id}
+        type="range"
+        min={min}
+        max={max}
+        step={1}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="h-11 w-full accent-primary md:h-7"
+      />
+      <p dir="rtl" className="text-right text-[11.5px] text-muted-foreground">
+        {hint}
+      </p>
+    </div>
+  );
+}
+
+const VERDICT = {
+  ok: "هتلحق",
+  warn: "هتلحق بالعافية",
+  bad: "مش هتلحق",
+  muted: "—",
+} as const;
+const STATUS = { ok: "✓ داخلة", warn: "● على الحافة", bad: "✗ مش هتلحق", muted: "—" } as const;
+
+function ScenarioPlanner({
+  u,
+  lineName,
+  pick,
+  lv,
+  setPick,
+  setLv,
+}: {
+  u: Utilization;
+  lineName: (id: string | null) => string;
+  pick: Scenario["key"] | "today" | "custom";
+  lv: Levers;
+  setPick: (k: Scenario["key"] | "today" | "custom") => void;
+  setLv: (lv: Levers) => void;
+}) {
+  const sc = useMemo(() => scenarios(u), [u]);
+  const today = useMemo(() => loads(u, NO_CHANGE), [u]);
+  const steps = useMemo(() => loads(u, lv), [u, lv]);
+  const now = lineVerdicts(u, lv, steps);
+  const before = lineVerdicts(u, NO_CHANGE, today);
+  const fit = now.filter((x) => (x.worst?.util ?? 0) <= 1).length;
+  const cur = sc.find((s) => s.key === pick);
+  const rov = u.resources.find((r) => r.paceGroup === "rovema");
+  const tw = u.resources.find((r) => r.paceGroup === "twist");
+  const counted = u.resources.filter((r) => r.kind !== "offload");
+  const tube = counted
+    .filter((r) => r.kind === "tube" && r.maxParallel != null && r.maxParallel > r.parallel)
+    .sort((a, b) => (b.utilActual ?? 0) - (a.utilActual ?? 0))[0];
+  const crew = counted
+    .filter((r) => r.kind === "manual")
+    .sort((a, b) => (b.utilActual ?? 0) - (a.utilActual ?? 0))[0];
+  const p100 = (v: number) => Math.round(v * 100);
+  const set = (p: Partial<Levers>) => {
+    setPick("custom");
+    setLv({ ...lv, ...p });
+  };
+  const paces = (g: "rovema" | "twist") =>
+    u.machinePaces
+      .filter((m) => m.group === g)
+      .map((m) => `${m.name} ${p100(m.pace)}%`)
+      .join(" · ");
+  const rows = steps
+    .filter((s) => (s.util ?? 0) >= 0.05 && s.need != null && s.can != null)
+    .sort((a, b) => (b.util ?? 0) - (a.util ?? 0));
+  return (
+    <section
+      className="min-w-0 rounded-2xl border border-border bg-card p-3 shadow-card md:p-4"
+      data-testid="util-whatif"
+      data-pdf-exclude="true"
+      id="util-planner"
+    >
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className="text-sm font-semibold md:text-base">Scenario planner</h2>
+          <p dir="rtl" className="text-right text-lg font-extrabold md:text-xl">
+            نقدر نعمل خطة {MONTH_AR(u.month)}؟
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setPick("today");
+            setLv(NO_CHANGE);
+          }}
+          className="min-h-11 rounded-lg border border-border bg-card px-3 text-sm font-semibold md:min-h-9"
+        >
+          Reset
+        </button>
+      </div>
+
+      <div className="grid gap-2 md:grid-cols-3" data-testid="util-planner-lines">
+        {now.map(({ lineId, worst: w }) => {
+          const t = tone(w?.util ?? null);
+          const b = before.find((x) => x.lineId === lineId)?.worst;
+          const was = b && tone(b.util) !== t ? tone(b.util) : null;
+          return (
+            <div
+              key={lineId}
+              className="flex min-w-0 flex-col gap-1 rounded-xl border border-border bg-muted/30 p-3"
+            >
+              <p className="flex items-center justify-between gap-2">
+                <b>{lineName(lineId)}</b>
+                <span className={cn("text-sm font-bold tabular-nums", TEXT[t])}>
+                  {pct(w?.util ?? null)}
+                </span>
+              </p>
+              <p dir="rtl" className={cn("text-right text-lg font-extrabold", TEXT[t])}>
+                {VERDICT[t]}
+                {was && (
+                  <span className="text-xs font-normal text-muted-foreground">
+                    {" "}
+                    (كانت {VERDICT[was]})
+                  </span>
+                )}
+              </p>
+              {w && w.need != null && w.can != null && (
+                <p dir="rtl" className="text-right text-[12.5px] text-muted-foreground">
+                  {t === "ok"
+                    ? `أضيق خطوة: ${arName(w, lineName)}، فاضل ${perDay(w, w.can - w.need)} ${UNIT_AR[w.unit]} في اليوم.`
+                    : `الخنقة في ${arName(w, lineName)}: محتاجين ${perDay(w, w.need)} ونقدر ${perDay(w, w.can)} ${UNIT_AR[w.unit]} في اليوم.`}
+                  {w.assumedCrews != null && ` (على افتراض ${w.assumedCrews} طقم في الوردية)`}
+                </p>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="mt-4">
+        <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          1 · Pick a scenario — or change the numbers below
+        </p>
+        <div className="flex flex-wrap gap-2" dir="rtl" data-testid="util-scenarios">
+          {[{ key: "today" as const, title: "الوضع النهارده", lv: NO_CHANGE }, ...sc].map((s) => (
+            <button
+              key={s.key}
+              type="button"
+              aria-pressed={pick === s.key}
+              data-scenario={s.key}
+              onClick={() => {
+                setPick(s.key);
+                setLv(s.lv);
+              }}
+              className={cn(
+                "min-h-11 rounded-full border px-3.5 text-sm font-semibold md:min-h-9",
+                pick === s.key
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-border bg-muted/40",
+              )}
+            >
+              {s.title}
+            </button>
+          ))}
+        </div>
+        <p
+          dir="rtl"
+          className="mt-3 rounded-xl bg-primary/10 px-3 py-2 text-right text-sm"
+          data-testid="util-scenario-result"
+        >
+          <b>
+            {pick === "today" ? "الوضع النهارده" : pick === "custom" ? "سيناريو خاص" : cur?.title}:
+          </b>{" "}
+          {pick === "today"
+            ? "الخطة زي ما هي، بالسرعة اللي المكن شغال بيها فعلاً."
+            : pick === "custom"
+              ? "غيّرت الأرقام بنفسك."
+              : cur?.body}{" "}
+          النتيجة:{" "}
+          <b className={fit === u.lines.length ? TEXT.ok : TEXT.bad}>
+            {fit} من {u.lines.length} خطوط تلحق الخطة
+          </b>
+          .
+        </p>
+      </div>
+
+      <div className="mt-4 grid gap-4 md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
+        <div>
+          <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            2 · What we change
+          </p>
+          {u.fridays > 0 && (
+            <Stepper
+              id="lv-fri"
+              label="هنشتغل كام جمعة؟"
+              value={lv.fridays}
+              min={0}
+              max={u.fridays}
+              hint={`الشهر فيه ${u.workingDays} يوم شغل و${u.fridays} جمع. كل جمعة = 3 ورديات زيادة على كل المكن (أوفر تايم).`}
+              onChange={(v) => set({ fridays: v })}
+            />
+          )}
+          {rov && (
+            <Slider
+              id="lv-rov"
+              label="سرعة الـ Rovema الفعلية (من السرعة المضبوطة)"
+              value={p100(lv.rovemaPace ?? rov.pace)}
+              min={30}
+              max={100}
+              hint={`النهارده ${p100(rov.pace)}% في المتوسط (${paces("rovema")}). يعني ماكينة مضبوطة على 150 كيس/دقيقة بتطلع فعلياً حوالي ${Math.round(150 * (lv.rovemaPace ?? rov.pace))} كيس.`}
+              onChange={(v) => set({ rovemaPace: v / 100 })}
+            />
+          )}
+          {tw && (
+            <Slider
+              id="lv-tw"
+              label="سرعة الـ Twist الفعلية"
+              value={p100(lv.twistPace ?? tw.pace)}
+              min={20}
+              max={100}
+              hint={`النهارده ${p100(tw.pace)}% (${paces("twist")}). التلاتة بيشتغلوا مع بعض على الميكس.`}
+              onChange={(v) => set({ twistPace: v / 100 })}
+            />
+          )}
+          {tube && (
+            <Stepper
+              id="lv-tube"
+              label={`عدد تيوبات ${tube.label.replace("Tube ", "")}`}
+              value={lv.parallel[tube.key] ?? tube.parallel}
+              min={tube.parallel}
+              max={tube.maxParallel!}
+              hint={`كل تيوب = Rovema واحدة تقدر تشتغل المقاس ده. الأقصى ${tube.maxParallel} (عدد الـ Rovema). التيوب مش بيزوّد ماكينات.`}
+              onChange={(v) => set({ parallel: { ...lv.parallel, [tube.key]: v } })}
+            />
+          )}
+          {crew && (
+            <Stepper
+              id="lv-crew"
+              label={`أطقم ${crew.label} في الوردية`}
+              value={lv.parallel[crew.key] ?? crew.parallel}
+              min={1}
+              max={Math.max(4, Math.ceil(crew.crewsPerShift ?? 1))}
+              hint={`${crew.detail}. ${crew.available == null ? "مفيش أقصى أطقم متسجل في Settings، فالنهارده محسوب طقم واحد." : ""}`}
+              onChange={(v) => set({ parallel: { ...lv.parallel, [crew.key]: v } })}
+            />
+          )}
+        </div>
+        <div className="min-w-0">
+          <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            3 · Need per day vs what we can do per day
+          </p>
+          <p dir="rtl" className="mb-2 text-right text-[11.5px] text-muted-foreground">
+            «نقدر» = على 85% من الوقت، والباقي (15%) سايبينه للأعطال وتغيير الأصناف.
+          </p>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm tabular-nums" data-testid="util-whatif-rows">
+              <thead>
+                <tr className="border-b border-border text-[11px] uppercase tracking-wide text-muted-foreground">
+                  <th className="px-2 py-1.5 text-left font-semibold">Step</th>
+                  <th className="px-2 py-1.5 text-right font-semibold">محتاجين/يوم</th>
+                  <th className="px-2 py-1.5 text-right font-semibold">نقدر/يوم</th>
+                  <th className="px-2 py-1.5 text-right font-semibold">الفرق</th>
+                  <th className="px-2 py-1.5" />
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((s) => {
+                  const g = s.can! - s.need!;
+                  const t0 = today.find((x) => x.key === s.key);
+                  const t = tone(s.util);
+                  return (
+                    <tr key={s.key} className="border-b border-border">
+                      <td className="px-2 py-2">
+                        <b dir="rtl" className="block whitespace-nowrap">
+                          {arName(s, lineName)}
+                        </b>
+                        <span className="block whitespace-nowrap text-[11px] text-muted-foreground">
+                          {s.lineIds.map((id) => lineName(id)).join(" + ")}
+                          {s.assumedCrews != null && ` · ${s.assumedCrews} crew a shift`}
+                        </span>
+                      </td>
+                      <td className="whitespace-nowrap px-2 py-2 text-right">
+                        {perDay(s, s.need!)}
+                        <span className="block text-[11px] text-muted-foreground">
+                          {UNIT_AR[s.unit]}
+                        </span>
+                      </td>
+                      <td className="whitespace-nowrap px-2 py-2 text-right">
+                        {perDay(s, s.can!)}
+                        <span className="block text-[11px] text-muted-foreground">
+                          {pick !== "today" && t0?.can != null && Math.abs(t0.can - s.can!) > 0.05
+                            ? `كان ${perDay(s, t0.can)}`
+                            : " "}
+                        </span>
+                      </td>
+                      <td
+                        className={cn(
+                          "whitespace-nowrap px-2 py-2 text-right font-bold",
+                          g < 0 ? TEXT.bad : TEXT.ok,
+                        )}
+                      >
+                        {g < 0 ? "−" : "+"}
+                        {perDay(s, Math.abs(g))}
+                      </td>
+                      <td className="whitespace-nowrap px-2 py-2 text-right">
+                        <span
+                          className={cn(
+                            "rounded-full px-2 py-0.5 text-xs font-bold",
+                            TEXT[t],
+                            t === "ok"
+                              ? "bg-success/15"
+                              : t === "warn"
+                                ? "bg-warning/15"
+                                : "bg-destructive/15",
+                          )}
+                        >
+                          {STATUS[t]}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function Ceilings({ u, lineName }: { u: Utilization; lineName: (id: string | null) => string }) {
+  const cs = ceilings(u);
+  if (!cs.length) return null;
+  return (
+    <Card
+      title="What this month can take"
+      sub="The most each step over 85% can take this month at 85% and the pace the machines really run, against the plan — check it before the forecast is uploaded."
+      testId="util-ceilings"
+    >
+      <div className="grid gap-2 md:grid-cols-3 md:gap-3">
+        {cs.map((c) => {
+          const top = Math.max(c.plan, c.max) * 1.08;
+          const fmt = (v: number) => (c.unit === "kg" ? t1(v) : n0(v));
+          const unit = c.unit === "kg" ? "" : c.unit === "mh" ? "machine-h " : "ctn ";
+          const name = c.unit === "kg" ? `${lineName(c.key.slice(7))} making` : c.label;
+          return (
+            <div key={c.key} className="min-w-0 rounded-xl border border-border bg-muted/30 p-3">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                {name}
+              </p>
+              <p className="flex flex-wrap items-baseline gap-x-2">
+                <b className="text-xl font-extrabold tabular-nums">{fmt(c.max)}</b>
+                <span className="text-xs text-muted-foreground">{unit}a month</span>
+              </p>
+              <div className="relative my-2 h-2.5 rounded-full bg-muted" aria-hidden="true">
+                <span
+                  className={cn("absolute inset-y-0 left-0 rounded-full", BAR[tone(c.util)])}
+                  style={{ width: `${(c.plan / top) * 100}%` }}
+                />
+                <span
+                  className="absolute -inset-y-1 w-0.5 rounded bg-foreground"
+                  style={{ left: `${(c.max / top) * 100}%` }}
+                />
+              </div>
+              <p className="text-xs tabular-nums text-muted-foreground">
+                Plan {fmt(c.plan)} ·{" "}
+                <b className="text-destructive-strong">
+                  {fmt(Math.max(0, c.plan - c.max))} {unit}over
+                </b>
+              </p>
+              {c.assumedCrews != null && (
+                <p className="text-[11px] text-muted-foreground">
+                  assumes {c.assumedCrews} crew a shift — no limit set in Settings
+                </p>
+              )}
+              {c.drivers.length > 0 && (
+                <ul className="mt-2 space-y-0.5 text-[11.5px] text-muted-foreground">
+                  {c.drivers.map((d) => (
+                    <li key={d.code} className="flex justify-between gap-2">
+                      <span dir="rtl" className="min-w-0 truncate">
+                        {d.name}
+                      </span>
+                      <b className="shrink-0 tabular-nums">{n0(d.cartons)} ctn</b>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          );
+        })}
+      </div>
     </Card>
   );
 }
@@ -695,8 +1005,9 @@ export function PlanUtilization({
   u: Utilization;
   lineName: (id: string | null) => string;
 }) {
-  const [actual, setActual] = useState(true);
   const base = useMemo(() => loads(u, NO_CHANGE), [u]);
+  const [pick, setPick] = useState<Scenario["key"] | "today" | "custom">("today");
+  const [lv, setLv] = useState<Levers>(NO_CHANGE);
   if (!u.configured)
     return (
       <p className="rounded-2xl border border-dashed border-border bg-card p-8 text-center text-sm text-muted-foreground">
@@ -706,67 +1017,44 @@ export function PlanUtilization({
     );
   const counted = u.resources.filter((r) => r.kind !== "offload");
   const offload = u.resources.filter((r) => r.kind === "offload");
-  // the plan check and pipeline follow the Actual / Nameplate switch
-  const steps: Load[] = actual
-    ? base
-    : base.map((s) => {
-        const r = u.resources.find((x) => x.key === s.key);
-        return r ? { ...s, util: r.utilNameplate } : s;
-      });
+  const tryIt = (k: Scenario["key"]) => {
+    const s = scenarios(u).find((x) => x.key === k);
+    if (!s) return;
+    setPick(k);
+    setLv(s.lv);
+    document.getElementById("util-planner")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
   return (
     <div className="flex flex-col gap-3 md:gap-4" data-testid="plan-util">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-muted-foreground">
-          {u.workingDays} working days × {Math.round(u.shifts)} shifts · plan = forecast + orders
-          that aren&rsquo;t B2B
-        </p>
-        <div
-          role="group"
-          aria-label="Speed"
-          className="inline-flex rounded-lg border border-border bg-card p-0.5"
-          data-pdf-exclude="true"
-        >
-          {(
-            [
-              [true, "Actual pace"],
-              [false, "Nameplate"],
-            ] as const
-          ).map(([v, label]) => (
-            <button
-              key={label}
-              type="button"
-              aria-pressed={actual === v}
-              onClick={() => setActual(v)}
-              className={cn(
-                "h-11 rounded-md px-3 text-sm font-semibold md:h-8",
-                actual === v
-                  ? "bg-foreground text-background"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
+      <p className="text-xs text-muted-foreground">
+        {u.workingDays} working days × {Math.round(u.shifts)} shifts · plan = forecast + orders that
+        aren&rsquo;t B2B · at the pace the machines really run (Settings › Packing)
+      </p>
 
-      <PlanCheck u={u} steps={steps} lineName={lineName} />
-      <Pipeline u={u} steps={steps} lineName={lineName} />
+      <PlanCheck u={u} steps={base} lineName={lineName} />
+      <Pipeline u={u} steps={base} lineName={lineName} />
+      <Actions u={u} lineName={lineName} onTry={tryIt} />
+      <ScenarioPlanner
+        u={u}
+        lineName={lineName}
+        pick={pick}
+        lv={lv}
+        setPick={setPick}
+        setLv={setLv}
+      />
       <Ceilings u={u} lineName={lineName} />
-      <WhatIf u={u} base={base} lineName={lineName} />
-      <Actions u={u} lineName={lineName} />
 
       <section className="min-w-0 rounded-2xl border border-border bg-card shadow-card">
         <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-border p-3 md:p-4">
           <h2 className="text-sm font-semibold md:text-base">All packing resources</h2>
           <span className="text-[11px] text-muted-foreground">
-            mark = {Math.round(UTIL_TARGET * 100)}% target ·{" "}
-            {actual ? "hours at the pace the machines really run" : "hours at full speed"}
+            mark = {Math.round(UTIL_TARGET * 100)}% target · hours at the pace the machines really
+            run
           </span>
         </div>
         <ul data-testid="util-resources">
           {counted.map((r) => (
-            <ResourceRow key={r.key} r={r} actual={actual} />
+            <ResourceRow key={r.key} r={r} />
           ))}
         </ul>
         {offload.length > 0 && (
@@ -780,7 +1068,7 @@ export function PlanUtilization({
           Twist: pieces of 7 g ÷ the three Twists together. Manual: cartons ÷ the crew&rsquo;s rate,
           as crews needed on every shift (judged against one crew when no limit is set). Actual pace
           = the machines&rsquo; share of their speed from the machine sheets (Settings › Packing).
-          Ceilings and actions: at 85% and actual pace.
+          85% target: 15% is kept for faults and changeovers.
         </p>
       </section>
 
