@@ -58,8 +58,6 @@ function Gauge({ v }: { v: number | null }) {
 
 const MONTH_NAME = (m: string) =>
   new Date(`${m}-01T00:00:00`).toLocaleDateString("en-GB", { month: "long" });
-const MONTH_AR = (m: string) =>
-  new Date(`${m}-01T00:00:00`).toLocaleDateString("ar-EG", { month: "long" });
 
 const assumed = (l: Load) =>
   l.assumedCrews != null
@@ -210,24 +208,24 @@ function Dial({ v }: { v: number | null }) {
 const stepLabel = (l: Load, lineName: (id: string | null) => string) =>
   l.kind === "making" ? `${lineName(l.lineIds[0])} making` : l.label;
 
-/** The floor's name for a step, in Arabic. */
-const arName = (l: Load, lineName: (id: string | null) => string) => {
+/** The floor's name for a step. */
+const floorName = (l: Load, lineName: (id: string | null) => string) => {
   switch (l.kind) {
     case "making":
-      return `تصنيع ${lineName(l.lineIds[0])}`;
+      return `${lineName(l.lineIds[0])} making`;
     case "tube":
-      return `أكياس ${l.label.replace("Tube", "تيوب")}`;
+      return `${l.label} bags`;
     case "rovema":
-      return "ماكينات Rovema مع بعض";
+      return "Rovemas together";
     case "twist":
-      return "Twist (بكتين ميكس)";
+      return "Twist ×3 (Pectin mix)";
     case "manual":
-      return `تعبئة يدوي: ${l.label}`;
+      return `Manual: ${l.label}`;
     default:
       return l.label;
   }
 };
-const UNIT_AR = { ctn: "كرتونة", t: "طن", mh: "ساعة ماكينة" } as const;
+const UNIT = { ctn: "ctn", t: "t", mh: "machine-h" } as const;
 const perDay = (l: Load, v: number) =>
   l.unit === "t"
     ? v.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 })
@@ -453,9 +451,7 @@ function Actions({
       testId="util-actions"
     >
       {acts.length === 0 ? (
-        <p dir="rtl" className="text-right text-sm text-muted-foreground">
-          مفيش أي مورد فوق الـ 85% في الشهر ده.
-        </p>
+        <p className="text-sm text-muted-foreground">No step is over 85% this month.</p>
       ) : (
         <ul className="grid gap-2 md:grid-cols-2 md:gap-3">
           {acts.map((a) => (
@@ -483,12 +479,8 @@ function Actions({
                   )}
                 </span>
               </div>
-              <p dir="rtl" className="text-right text-[15px] font-bold">
-                {a.title}
-              </p>
-              <p dir="rtl" className="text-right text-[13.5px] text-muted-foreground">
-                {a.body}
-              </p>
+              <p className="text-[15px] font-bold">{a.title}</p>
+              <p className="text-[13.5px] text-muted-foreground">{a.body}</p>
               {a.lines.length > 0 && (
                 <ul className="space-y-0.5 text-xs" data-testid="util-action-lines">
                   {a.lines.map((e) => (
@@ -546,7 +538,7 @@ function Stepper({
 }) {
   return (
     <div className="flex flex-col gap-1 border-t border-border py-2.5 first:border-t-0">
-      <div className="flex items-center justify-between gap-3" dir="rtl">
+      <div className="flex items-center justify-between gap-3">
         <span id={`${id}-l`} className="text-sm font-bold">
           {label}
         </span>
@@ -574,9 +566,7 @@ function Stepper({
           </button>
         </div>
       </div>
-      <p dir="rtl" className="text-right text-[11.5px] text-muted-foreground">
-        {hint}
-      </p>
+      <p className="text-[11.5px] text-muted-foreground">{hint}</p>
     </div>
   );
 }
@@ -600,7 +590,7 @@ function Slider({
 }) {
   return (
     <div className="flex flex-col gap-1 border-t border-border py-2.5 first:border-t-0">
-      <div className="flex items-baseline justify-between gap-3" dir="rtl">
+      <div className="flex items-baseline justify-between gap-3">
         <label htmlFor={id} className="text-sm font-bold">
           {label}
         </label>
@@ -618,20 +608,18 @@ function Slider({
         onChange={(e) => onChange(Number(e.target.value))}
         className="h-11 w-full accent-primary md:h-7"
       />
-      <p dir="rtl" className="text-right text-[11.5px] text-muted-foreground">
-        {hint}
-      </p>
+      <p className="text-[11.5px] text-muted-foreground">{hint}</p>
     </div>
   );
 }
 
 const VERDICT = {
-  ok: "هتلحق",
-  warn: "هتلحق بالعافية",
-  bad: "مش هتلحق",
+  ok: "Fits",
+  warn: "Fits, but tight",
+  bad: "Doesn't fit",
   muted: "—",
 } as const;
-const STATUS = { ok: "✓ داخلة", warn: "● على الحافة", bad: "✗ مش هتلحق", muted: "—" } as const;
+const STATUS = { ok: "✓ Fits", warn: "● Tight", bad: "✗ Short", muted: "—" } as const;
 
 function ScenarioPlanner({
   u,
@@ -687,8 +675,8 @@ function ScenarioPlanner({
       <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <h2 className="text-sm font-semibold md:text-base">Scenario planner</h2>
-          <p dir="rtl" className="text-right text-lg font-extrabold md:text-xl">
-            نقدر نعمل خطة {MONTH_AR(u.month)}؟
+          <p className="text-lg font-extrabold md:text-xl">
+            Can we make the {MONTH_NAME(u.month)} plan?
           </p>
         </div>
         <button
@@ -719,21 +707,22 @@ function ScenarioPlanner({
                   {pct(w?.util ?? null)}
                 </span>
               </p>
-              <p dir="rtl" className={cn("text-right text-lg font-extrabold", TEXT[t])}>
+              <p className={cn("text-lg font-extrabold", TEXT[t])}>
                 {VERDICT[t]}
                 {was && (
                   <span className="text-xs font-normal text-muted-foreground">
                     {" "}
-                    (كانت {VERDICT[was]})
+                    (was: {VERDICT[was]})
                   </span>
                 )}
               </p>
               {w && w.need != null && w.can != null && (
-                <p dir="rtl" className="text-right text-[12.5px] text-muted-foreground">
+                <p className="text-[12.5px] text-muted-foreground">
                   {t === "ok"
-                    ? `أضيق خطوة: ${arName(w, lineName)}، فاضل ${perDay(w, w.can - w.need)} ${UNIT_AR[w.unit]} في اليوم.`
-                    : `الخنقة في ${arName(w, lineName)}: محتاجين ${perDay(w, w.need)} ونقدر ${perDay(w, w.can)} ${UNIT_AR[w.unit]} في اليوم.`}
-                  {w.assumedCrews != null && ` (على افتراض ${w.assumedCrews} طقم في الوردية)`}
+                    ? `Tightest step: ${floorName(w, lineName)} — ${perDay(w, w.can - w.need)} ${UNIT[w.unit]} a day to spare.`
+                    : `Squeeze: ${floorName(w, lineName)} — need ${perDay(w, w.need)}, can do ${perDay(w, w.can)} ${UNIT[w.unit]} a day.`}
+                  {w.assumedCrews != null &&
+                    ` (assumes ${w.assumedCrews} crew${w.assumedCrews === 1 ? "" : "s"} a shift)`}
                 </p>
               )}
             </div>
@@ -745,8 +734,8 @@ function ScenarioPlanner({
         <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
           1 · Pick a scenario — or change the numbers below
         </p>
-        <div className="flex flex-wrap gap-2" dir="rtl" data-testid="util-scenarios">
-          {[{ key: "today" as const, title: "الوضع النهارده", lv: NO_CHANGE }, ...sc].map((s) => (
+        <div className="flex flex-wrap gap-2" data-testid="util-scenarios">
+          {[{ key: "today" as const, title: "Today", lv: NO_CHANGE }, ...sc].map((s) => (
             <button
               key={s.key}
               type="button"
@@ -768,21 +757,20 @@ function ScenarioPlanner({
           ))}
         </div>
         <p
-          dir="rtl"
-          className="mt-3 rounded-xl bg-primary/10 px-3 py-2 text-right text-sm"
+          className="mt-3 rounded-xl bg-primary/10 px-3 py-2 text-sm"
           data-testid="util-scenario-result"
         >
           <b>
-            {pick === "today" ? "الوضع النهارده" : pick === "custom" ? "سيناريو خاص" : cur?.title}:
+            {pick === "today" ? "Today" : pick === "custom" ? "Your own scenario" : cur?.title}:
           </b>{" "}
           {pick === "today"
-            ? "الخطة زي ما هي، بالسرعة اللي المكن شغال بيها فعلاً."
+            ? "The plan as it is, at the pace the machines really run."
             : pick === "custom"
-              ? "غيّرت الأرقام بنفسك."
+              ? "You changed the numbers yourself."
               : cur?.body}{" "}
-          النتيجة:{" "}
+          Result:{" "}
           <b className={fit === u.lines.length ? TEXT.ok : TEXT.bad}>
-            {fit} من {u.lines.length} خطوط تلحق الخطة
+            {fit} of {u.lines.length} lines make the plan
           </b>
           .
         </p>
@@ -796,55 +784,55 @@ function ScenarioPlanner({
           {u.fridays > 0 && (
             <Stepper
               id="lv-fri"
-              label="هنشتغل كام جمعة؟"
+              label="Fridays worked"
               value={lv.fridays}
               min={0}
               max={u.fridays}
-              hint={`الشهر فيه ${u.workingDays} يوم شغل و${u.fridays} جمع. كل جمعة = 3 ورديات زيادة على كل المكن (أوفر تايم).`}
+              hint={`The month has ${u.workingDays} working days and ${u.fridays} Fridays. Each Friday = 3 more shifts on every machine (overtime).`}
               onChange={(v) => set({ fridays: v })}
             />
           )}
           {rov && (
             <Slider
               id="lv-rov"
-              label="سرعة الـ Rovema الفعلية (من السرعة المضبوطة)"
+              label="Rovema real pace (share of set speed)"
               value={p100(lv.rovemaPace ?? rov.pace)}
               min={30}
               max={100}
-              hint={`النهارده ${p100(rov.pace)}% في المتوسط (${paces("rovema")}). يعني ماكينة مضبوطة على 150 كيس/دقيقة بتطلع فعلياً حوالي ${Math.round(150 * (lv.rovemaPace ?? rov.pace))} كيس.`}
+              hint={`Today ${p100(rov.pace)}% on average (${paces("rovema")}). A machine set to 150 bags/min really gives about ${Math.round(150 * (lv.rovemaPace ?? rov.pace))}.`}
               onChange={(v) => set({ rovemaPace: v / 100 })}
             />
           )}
           {tw && (
             <Slider
               id="lv-tw"
-              label="سرعة الـ Twist الفعلية"
+              label="Twist real pace"
               value={p100(lv.twistPace ?? tw.pace)}
               min={20}
               max={100}
-              hint={`النهارده ${p100(tw.pace)}% (${paces("twist")}). التلاتة بيشتغلوا مع بعض على الميكس.`}
+              hint={`Today ${p100(tw.pace)}% (${paces("twist")}). The three run together on the mix.`}
               onChange={(v) => set({ twistPace: v / 100 })}
             />
           )}
           {tube && (
             <Stepper
               id="lv-tube"
-              label={`عدد تيوبات ${tube.label.replace("Tube ", "")}`}
+              label={`${tube.label} — tubes`}
               value={lv.parallel[tube.key] ?? tube.parallel}
               min={tube.parallel}
               max={tube.maxParallel!}
-              hint={`كل تيوب = Rovema واحدة تقدر تشتغل المقاس ده. الأقصى ${tube.maxParallel} (عدد الـ Rovema). التيوب مش بيزوّد ماكينات.`}
+              hint={`Each tube lets one more Rovema run this size. Max ${tube.maxParallel} (the number of Rovemas). A tube doesn't add machines.`}
               onChange={(v) => set({ parallel: { ...lv.parallel, [tube.key]: v } })}
             />
           )}
           {crew && (
             <Stepper
               id="lv-crew"
-              label={`أطقم ${crew.label} في الوردية`}
+              label={`\u2068${crew.label}\u2069 — crews a shift`}
               value={lv.parallel[crew.key] ?? crew.parallel}
               min={1}
               max={Math.max(4, Math.ceil(crew.crewsPerShift ?? 1))}
-              hint={`${crew.detail}. ${crew.available == null ? "مفيش أقصى أطقم متسجل في Settings، فالنهارده محسوب طقم واحد." : ""}`}
+              hint={`${crew.detail}. ${crew.available == null ? "No crew limit set in Settings, so today counts one crew." : ""}`}
               onChange={(v) => set({ parallel: { ...lv.parallel, [crew.key]: v } })}
             />
           )}
@@ -853,17 +841,18 @@ function ScenarioPlanner({
           <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
             3 · Need per day vs what we can do per day
           </p>
-          <p dir="rtl" className="mb-2 text-right text-[11.5px] text-muted-foreground">
-            «نقدر» = على 85% من الوقت، والباقي (15%) سايبينه للأعطال وتغيير الأصناف.
+          <p className="mb-2 text-[11.5px] text-muted-foreground">
+            &ldquo;Can do&rdquo; = at 85% of the time; the other 15% is kept for faults and
+            changeovers.
           </p>
           <div className="overflow-x-auto">
             <table className="w-full text-sm tabular-nums" data-testid="util-whatif-rows">
               <thead>
                 <tr className="border-b border-border text-[11px] uppercase tracking-wide text-muted-foreground">
                   <th className="px-2 py-1.5 text-left font-semibold">Step</th>
-                  <th className="px-2 py-1.5 text-right font-semibold">محتاجين/يوم</th>
-                  <th className="px-2 py-1.5 text-right font-semibold">نقدر/يوم</th>
-                  <th className="px-2 py-1.5 text-right font-semibold">الفرق</th>
+                  <th className="px-2 py-1.5 text-right font-semibold">Need/day</th>
+                  <th className="px-2 py-1.5 text-right font-semibold">Can do/day</th>
+                  <th className="px-2 py-1.5 text-right font-semibold">Gap</th>
                   <th className="px-2 py-1.5" />
                 </tr>
               </thead>
@@ -875,9 +864,7 @@ function ScenarioPlanner({
                   return (
                     <tr key={s.key} className="border-b border-border">
                       <td className="px-2 py-2">
-                        <b dir="rtl" className="block whitespace-nowrap">
-                          {arName(s, lineName)}
-                        </b>
+                        <b className="block whitespace-nowrap">{floorName(s, lineName)}</b>
                         <span className="block whitespace-nowrap text-[11px] text-muted-foreground">
                           {s.lineIds.map((id) => lineName(id)).join(" + ")}
                           {s.assumedCrews != null && ` · ${s.assumedCrews} crew a shift`}
@@ -886,14 +873,14 @@ function ScenarioPlanner({
                       <td className="whitespace-nowrap px-2 py-2 text-right">
                         {perDay(s, s.need!)}
                         <span className="block text-[11px] text-muted-foreground">
-                          {UNIT_AR[s.unit]}
+                          {UNIT[s.unit]}
                         </span>
                       </td>
                       <td className="whitespace-nowrap px-2 py-2 text-right">
                         {perDay(s, s.can!)}
                         <span className="block text-[11px] text-muted-foreground">
                           {pick !== "today" && t0?.can != null && Math.abs(t0.can - s.can!) > 0.05
-                            ? `كان ${perDay(s, t0.can)}`
+                            ? `was ${perDay(s, t0.can)}`
                             : " "}
                         </span>
                       </td>
