@@ -47,8 +47,23 @@ function Ring({ pct, tone }: { pct: number; tone: "late" | "open" | "done" }) {
   );
 }
 
-function OrderCard({ g, skuName }: { g: OrderGroup; skuName: (code: string) => string }) {
+const monthShort = (m: string) =>
+  new Date(`${m.slice(0, 7)}-01T00:00:00`).toLocaleDateString("en-GB", {
+    month: "short",
+    year: "2-digit",
+  });
+
+function OrderCard({
+  g,
+  skuName,
+  month,
+}: {
+  g: OrderGroup;
+  skuName: (code: string) => string;
+  month?: string;
+}) {
   const m = useMeasure();
+  const carriedIn = !!month && g.month.slice(0, 7) < month.slice(0, 7);
   return (
     <details className="group rounded-xl border border-border bg-card" data-testid="order-card">
       <summary className="flex cursor-pointer list-none items-center gap-3 p-2.5 [&::-webkit-details-marker]:hidden">
@@ -61,6 +76,14 @@ function OrderCard({ g, skuName }: { g: OrderGroup; skuName: (code: string) => s
             {[g.country, g.type, `${m.exact(g.qtyKg)} ${m.exactSym}`].filter(Boolean).join(" · ")}
           </span>
           <span className="mt-1 flex flex-wrap gap-1 text-[11px] font-semibold">
+            {carriedIn && (
+              <span
+                className="rounded bg-warning/15 px-1.5 py-0.5 text-warning-strong"
+                title="Ordered in an earlier month and carried over until it is produced in full"
+              >
+                from {monthShort(g.month)}
+              </span>
+            )}
             {g.lateDays > 0 && (
               <span className="rounded bg-destructive/10 px-1.5 py-0.5 text-destructive-strong">
                 {g.lateDays} d late
@@ -114,10 +137,13 @@ export function PlanOrders({
   groups,
   skus,
   monthLabel,
+  month,
 }: {
   groups: OrderGroup[];
   skus: Sku[];
   monthLabel: string;
+  /** YYYY-MM: orders from earlier months are marked "from …". */
+  month?: string;
 }) {
   const m = useMeasure();
   const skuBy = new Map(skus.map((s) => [s.code, s.name]));
@@ -159,7 +185,7 @@ export function PlanOrders({
         </h2>
         <span className="text-[11px] text-muted-foreground">
           {groups.length} orders · {lines} lines · {m.big(ordered)} · ship-by = PM received + 14
-          days
+          days · open orders carry over until produced in full
         </span>
       </div>
       <dl className="mt-3 grid grid-cols-3 gap-2">
@@ -195,7 +221,7 @@ export function PlanOrders({
             {c.list.length === 0 ? (
               <p className="px-1 py-3 text-center text-xs text-muted-foreground">None</p>
             ) : (
-              c.list.map((g) => <OrderCard key={g.key} g={g} skuName={skuName} />)
+              c.list.map((g) => <OrderCard key={g.key} g={g} skuName={skuName} month={month} />)
             )}
           </div>
         ))}

@@ -1,24 +1,30 @@
 // B2B and export orders (FG workbook › B2B & Export) against what was packed,
 // worked out the way the workbook's own formulas do it (approved mockup
-// "Plan adherence upgrade v2", 28 Oct 2026). For each order line:
-//   month packed = the SKU's packed cartons in the order's month, of the kind
-//                  the order's type asks for:
+// "Plan adherence upgrade v2", 28 Oct 2026; orders across months, Ala 4 Dec
+// 2026: "اوردر يتطلب شهر 12 ويخلص بقيته ف شهر 1"). An order stays open until it
+// is produced in full; it is not closed at the end of its month.
+//   group        = same SKU, same client (blank = blank) and same kind class:
 //                    Export / B2B Export → export rows · B2B → local rows ·
-//                    any other type → both;
+//                    any other type → both.
+//   pool         = the SKU's packed cartons of the group's kind from the
+//                  group's first order month on:
 //                  with a client: that client's rows, plus the rows with no
 //                  client from the order's country when no other client of
-//                  that country ordered the SKU that month;
+//                  that country ordered the SKU (same kind class, any month);
 //                  without a client: the rows of the order's country (all, when
 //                  the order has no country either).
-//   earlier      = cartons of the same SKU, month, client and type on the order
-//                  lines above it (seq): they take the packed cartons first.
-//   produced     = month packed − earlier, at least 0 and at most the quantity.
+//   earlier      = cartons of the group's orders before this one: earlier
+//                  months, then the order lines above it in the same month
+//                  (seq). Oldest first (FIFO).
+//   produced     = pool − earlier, at least 0 and at most the quantity
+//                  (to date); producedByMonthEnd the same with the pool cut at
+//                  the end of the order's month; carried = qty − that.
 //   ship by      = date PM was received + 14 days ('B2B Summary'!I3).
 //   late         = not done and today is past the ship-by date.
 // Text compares ignore case and extra spaces, as Excel's SUMIFS does.
 // Forecast actual (the workbook's Forecast Summary): a SKU's local cartons in
-// the month minus the cartons produced for its "B2B" orders (local B2B work
-// isn't the forecast's).
+// the month minus the cartons produced in that month for its "B2B" orders
+// (local B2B work isn't the forecast's).
 
 export const PM_LEAD_DAYS = 14;
 
@@ -49,7 +55,14 @@ export interface PackedForOrders {
 export type LineStatus = "done" | "started" | "notstarted";
 
 export interface OrderLineResult extends OrderLine {
+  /** Packed cartons the order's group can draw on, to date. */
   monthPacked: number;
+  /** Produced by the end of the order's own month. */
+  producedByMonthEnd: number;
+  /** Quantity left at the end of the order's month (went on to later months). */
+  carried: number;
+  /** Produced in the month asked for (allocateOrders' month), for the forecast. */
+  producedInMonth: number;
   earlier: number;
   produced: number;
   remaining: number;
@@ -73,76 +86,119 @@ export function addDays(day: string, n: number): string {
 const daysBetween = (a: string, b: string) =>
   Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
 
+const kindClass = (t: string | null): "export" | "local" | "any" =>
+  isExportType(t) ? "export" : isB2bType(t) ? "local" : "any";
+const nextMonth = (month: string) => {
+  const [y, m] = month.split("-").map(Number);
+  return new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
+};
+
 export function allocateOrders(
   orders: OrderLine[],
   packed: PackedForOrders[],
   today: string,
+  /** YYYY-MM: the month producedInMonth is worked out for (default: none). */
+  month?: string,
 ): OrderLineResult[] {
-  // packed cartons by month|code
-  const byMonthCode = new Map<string, PackedForOrders[]>();
+  const byCode = new Map<string, PackedForOrders[]>();
   for (const p of packed) {
-    const k = `${p.day.slice(0, 7)}|${p.code}`;
-    const list = byMonthCode.get(k) ?? [];
+    const list = byCode.get(p.code) ?? [];
     list.push(p);
-    byMonthCode.set(k, list);
+    byCode.set(p.code, list);
   }
+  const groupOf = (o: OrderLine) => `${o.code}|${key(o.client)}|${kindClass(o.type)}`;
+  const groupStart = new Map<string, string>();
+  for (const o of orders) {
+    const g = groupOf(o);
+    const m = `${o.month.slice(0, 7)}-01`;
+    if (!groupStart.has(g) || m < groupStart.get(g)!) groupStart.set(g, m);
+  }
+  const monthStart = month ? `${month.slice(0, 7)}-01` : null;
+  const monthEnd = month ? nextMonth(month) : null;
   return orders.map((o) => {
-    const month = o.month.slice(0, 7);
-    const rows = byMonthCode.get(`${month}|${o.code}`) ?? [];
+    const g = groupOf(o);
+    const cls = kindClass(o.type);
+    const from = groupStart.get(g)!;
+    const oMonth = `${o.month.slice(0, 7)}-01`;
     const kindOk = (p: PackedForOrders) =>
-      isExportType(o.type) ? p.kind === "export" : isB2bType(o.type) ? p.kind === "local" : true;
+      cls === "export" ? p.kind === "export" : cls === "local" ? p.kind === "local" : true;
     const client = key(o.client);
     const country = key(o.country);
-    let monthPacked = 0;
-    if (!client) {
-      for (const p of rows)
-        if (kindOk(p) && (!country || key(p.country) === country)) monthPacked += p.qty;
-    } else {
-      for (const p of rows) if (kindOk(p) && key(p.client) === client) monthPacked += p.qty;
-      if (country) {
-        const sameKind = (t: string | null) =>
-          isExportType(o.type) ? isExportType(t) : key(t) === key(o.type);
-        const others = orders.some(
-          (x) =>
-            x.code === o.code &&
-            x.month.slice(0, 7) === month &&
-            key(x.country) === country &&
-            key(x.client) !== "" &&
-            key(x.client) !== client &&
-            sameKind(x.type),
-        );
-        if (!others)
-          for (const p of rows)
-            if (kindOk(p) && !key(p.client) && key(p.country) === country) monthPacked += p.qty;
-      }
-    }
-    const earlier = orders
-      .filter(
+    const others =
+      !!client &&
+      !!country &&
+      orders.some(
         (x) =>
-          x.seq < o.seq &&
           x.code === o.code &&
-          x.month.slice(0, 7) === month &&
-          (!client || key(x.client) === client) &&
-          (!key(o.type) || key(x.type) === key(o.type)),
-      )
+          key(x.country) === country &&
+          key(x.client) !== "" &&
+          key(x.client) !== client &&
+          kindClass(x.type) === cls,
+      );
+    const counts = (p: PackedForOrders) => {
+      if (p.day < from || !kindOk(p)) return false;
+      if (!client) return !country || key(p.country) === country;
+      if (key(p.client) === client) return true;
+      return !!country && !others && !key(p.client) && key(p.country) === country;
+    };
+    const rows = (byCode.get(o.code) ?? []).filter(counts);
+    const pool = (before?: string) =>
+      rows.reduce((s, p) => (before === undefined || p.day < before ? s + p.qty : s), 0);
+    const earlier = orders
+      .filter((x) => {
+        if (groupOf(x) !== g) return false;
+        const xm = `${x.month.slice(0, 7)}-01`;
+        return xm < oMonth || (xm === oMonth && x.seq < o.seq);
+      })
       .reduce((s, x) => s + x.qty, 0);
-    const produced = Math.max(0, Math.min(o.qty, monthPacked - earlier));
+    const clamp = (v: number) => Math.max(0, Math.min(o.qty, v - earlier));
+    const monthPacked = pool();
+    const produced = clamp(monthPacked);
+    const producedByMonthEnd = clamp(pool(nextMonth(oMonth)));
+    const carried = Math.max(0, o.qty - producedByMonthEnd);
+    const producedInMonth =
+      monthStart && monthEnd ? clamp(pool(monthEnd)) - clamp(pool(monthStart)) : 0;
     const remaining = o.qty - produced;
     const status: LineStatus =
       o.qty > 0 && remaining <= 0 ? "done" : produced > 0 ? "started" : "notstarted";
     const shipBy = o.pm_date ? addDays(o.pm_date, PM_LEAD_DAYS) : null;
     const lateDays = shipBy && status !== "done" && today > shipBy ? daysBetween(shipBy, today) : 0;
-    return { ...o, monthPacked, earlier, produced, remaining, status, shipBy, lateDays };
+    return {
+      ...o,
+      monthPacked,
+      earlier,
+      produced,
+      producedByMonthEnd,
+      carried,
+      producedInMonth,
+      remaining,
+      status,
+      shipBy,
+      lateDays,
+    };
   });
 }
 
-/** Cartons produced for "B2B" orders, by month|code: taken off the forecast actual. */
-export function b2bProducedByCode(lines: OrderLineResult[]): Map<string, number> {
+/** Orders a month shows: its own, plus earlier months' orders still open or
+ *  finished in it (carried over). */
+export function ordersForMonth(lines: OrderLineResult[], month: string): OrderLineResult[] {
+  const m = `${month.slice(0, 7)}-01`;
+  return lines.filter((l) => {
+    const lm = `${l.month.slice(0, 7)}-01`;
+    if (lm === m) return true;
+    return lm < m && (l.remaining > 0 || l.producedInMonth > 0);
+  });
+}
+
+/** Cartons produced in `month` for "B2B" orders (of any month), by month|code:
+ *  taken off the forecast actual. */
+export function b2bProducedByCode(lines: OrderLineResult[], month: string): Map<string, number> {
   const out = new Map<string, number>();
+  const mon = month.slice(0, 7);
   for (const l of lines)
-    if (isB2bType(l.type)) {
-      const k = `${l.month.slice(0, 7)}|${l.code}`;
-      out.set(k, (out.get(k) ?? 0) + l.produced);
+    if (isB2bType(l.type) && l.producedInMonth > 0) {
+      const k = `${mon}|${l.code}`;
+      out.set(k, (out.get(k) ?? 0) + l.producedInMonth);
     }
   return out;
 }
@@ -153,6 +209,10 @@ export interface OrderGroup {
   orderCode: string | null;
   country: string | null;
   type: string | null;
+  /** The order's month (YYYY-MM-01). */
+  month: string;
+  /** Cartons left at the end of the order's month. */
+  carried: number;
   lines: OrderLineResult[];
   doneLines: number;
   qtyKg: number;
@@ -180,6 +240,8 @@ export function groupOrders(
         orderCode: l.order_code,
         country: l.country,
         type: l.type,
+        month: `${l.month.slice(0, 7)}-01`,
+        carried: 0,
         lines: [],
         doneLines: 0,
         qtyKg: 0,
@@ -193,6 +255,7 @@ export function groupOrders(
     }
     const w = kgPerUnit(l.code) ?? 0;
     g.lines.push(l);
+    g.carried += l.carried;
     g.qtyKg += l.qty * w;
     g.producedKg += l.produced * w;
     if (l.status === "done") g.doneLines++;

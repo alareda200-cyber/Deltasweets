@@ -142,7 +142,19 @@ function PlanAdherencePage() {
   const { data: skus = [] } = useQuery(skusQuery);
   const forecastsQ = useQuery(skuForecastsQuery(monthStart));
   const packedQ = useQuery(packedSkusQuery(rangeStart, monthEnd));
-  const ordersQ = useQuery(skuOrdersQuery(monthStart, monthStart));
+  // orders of this month and every month before it: an order stays open until
+  // it is produced in full (src/lib/orders.ts), so earlier ones carry over
+  const ordersQ = useQuery(skuOrdersQuery("2000-01-01", monthStart));
+  const firstOrderMonth = useMemo(
+    () =>
+      (ordersQ.data ?? []).reduce<string | null>((m, o) => (!m || o.month < m ? o.month : m), null),
+    [ordersQ.data],
+  );
+  const orderPackedTo = today > monthEnd ? today : monthEnd;
+  const orderPackedQ = useQuery({
+    ...packedSkusQuery(firstOrderMonth ?? monthStart, orderPackedTo),
+    enabled: !!firstOrderMonth,
+  });
   const { data: closed = [] } = useQuery(nonProductionDaysQuery());
   const [lineFilter, setLineFilter] = useState("");
   const [panel, setPanel] = useState<"fg" | "packed" | "forecast" | null>(null);
@@ -198,8 +210,9 @@ function PlanAdherencePage() {
         closed,
         today,
         orders: ordersQ.data ?? [],
+        orderPacked: orderPackedQ.data ?? [],
       }),
-    [month, forecastsQ.data, packedMonth, skus, closed, today, ordersQ.data],
+    [month, forecastsQ.data, packedMonth, skus, closed, today, ordersQ.data, orderPackedQ.data],
   );
   const ad = useMemo(
     () =>
@@ -213,8 +226,9 @@ function PlanAdherencePage() {
             closed,
             today,
             orders: ordersQ.data ?? [],
+            orderPacked: orderPackedQ.data ?? [],
           }),
-    [unit, adKg, month, view_, viewPackedMonth, closed, today, ordersQ.data],
+    [unit, adKg, month, view_, viewPackedMonth, closed, today, ordersQ.data, orderPackedQ.data],
   );
   const groupsOf = (a: typeof ad, list: typeof skus) => {
     const w = new Map(list.map((s) => [s.code, s.kg_per_unit]));
@@ -277,8 +291,12 @@ function PlanAdherencePage() {
     qc.invalidateQueries({ queryKey: ["packed-skus"] });
   }
 
-  const loading = forecastsQ.isPending || packedQ.isPending || ordersQ.isPending;
-  const failed = forecastsQ.isError || packedQ.isError || ordersQ.isError;
+  const loading =
+    forecastsQ.isPending ||
+    packedQ.isPending ||
+    ordersQ.isPending ||
+    (!!firstOrderMonth && orderPackedQ.isPending);
+  const failed = forecastsQ.isError || packedQ.isError || ordersQ.isError || orderPackedQ.isError;
   const monthEmpty =
     ad.forecastKg === 0 && ad.packedKg === 0 && ad.exportKg === 0 && groups.length === 0;
   const hasLineBullets = ad.lines.some((l) => l.forecastKg > 0 || l.packedKg > 0);
@@ -660,7 +678,12 @@ function PlanAdherencePage() {
                 <PlanMonthly months={monthly} lineName={lineName} color={color} />
               )}
               {view === "orders" && (
-                <PlanOrders groups={groups} skus={skus} monthLabel={monthLabel(month)} />
+                <PlanOrders
+                  groups={groups}
+                  skus={skus}
+                  monthLabel={monthLabel(month)}
+                  month={month}
+                />
               )}
               {view === "util" && util && <PlanUtilization u={util} lineName={lineName} />}
               <MeasureContext.Provider value={KG}>
@@ -727,7 +750,12 @@ function PlanAdherencePage() {
                 <PlanMonthly months={monthly} lineName={lineName} color={color} />
               </div>
               <div data-pdf-section="orders">
-                <PlanOrders groups={groups} skus={skus} monthLabel={monthLabel(month)} />
+                <PlanOrders
+                  groups={groups}
+                  skus={skus}
+                  monthLabel={monthLabel(month)}
+                  month={month}
+                />
               </div>
               <div data-pdf-section="health">
                 <MeasureContext.Provider value={KG}>

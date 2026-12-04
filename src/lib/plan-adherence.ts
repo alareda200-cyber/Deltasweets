@@ -20,6 +20,7 @@ import { iso } from "@/lib/date-utils";
 import {
   allocateOrders,
   b2bProducedByCode,
+  ordersForMonth,
   type OrderLine,
   type OrderLineResult,
 } from "@/lib/orders";
@@ -127,11 +128,21 @@ export function planAdherence(args: {
   skus: Sku[];
   closed: NonProductionDay[];
   today: string;
+  /** Orders of this month and the months before it (open ones carry over). */
   orders?: OrderLine[];
+  /** Packed SKUs the orders are matched against: from the first order month
+   *  to today (default: `packed`). */
+  orderPacked?: PackedSku[];
 }): Adherence {
   const skuBy = new Map(args.skus.map((s) => [s.code, s]));
-  const orders = allocateOrders(args.orders ?? [], args.packed, args.today);
-  const b2b = b2bProducedByCode(orders);
+  const allOrders = allocateOrders(
+    args.orders ?? [],
+    args.orderPacked ?? args.packed,
+    args.today,
+    args.month,
+  );
+  const orders = ordersForMonth(allOrders, args.month);
+  const b2b = b2bProducedByCode(allOrders, args.month);
   const mon = args.month.slice(0, 7);
 
   // local and export by SKU
